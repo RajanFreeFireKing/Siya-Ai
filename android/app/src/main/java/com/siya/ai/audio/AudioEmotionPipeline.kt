@@ -56,6 +56,8 @@ class AudioEmotionPipeline private constructor(private val context: Context) {
         val acousticEvent: String?,
         val eventConfidence: Float,
         val speakerTag: String = "",
+        val isChildOrBaby: Boolean = false,
+        val estimatedPitchHz: Float = 0f,
         val timestamp: Long = System.currentTimeMillis()
     )
 
@@ -245,9 +247,11 @@ class AudioEmotionPipeline private constructor(private val context: Context) {
             System.arraycopy(ringBuffer, 0, audioSnapshot, len1, startPos)
         }
 
-        // 1. Speaker Verification (Boss vs Stranger) in < 0.2s
+        // 1. Speaker Verification & Age Detection in < 0.2s
         val speakerVerif = speakerEngine?.verifySpeaker(audioSnapshot)
         val speakerTag = speakerVerif?.identity?.tag ?: ""
+        val isChild = speakerVerif?.isChildOrBaby == true
+        val pitch = speakerVerif?.pitchF0 ?: 0f
 
         // 2. Emotion2Vec
         val emotionRes = emotionDetector?.detect(audioSnapshot)
@@ -259,7 +263,8 @@ class AudioEmotionPipeline private constructor(private val context: Context) {
 
         Log.i(TAG_EMOTION, "================ [Siya Real-Time Audio Context] ================")
         Log.i(TAG_EMOTION, ">> Silero VAD Prob : ${"%.3f".format(vadProb)}")
-        Log.i(TAG_EMOTION, ">> Speaker ID      : ${speakerVerif?.identity?.label} (${"%.1f".format((speakerVerif?.similarity ?: 0f) * 100)}%)")
+        Log.i(TAG_EMOTION, ">> Speaker ID      : ${speakerVerif?.identity?.label} (${speakerVerif?.identity?.tag})")
+        Log.i(TAG_EMOTION, ">> Pitch F0        : ${pitch.toInt()} Hz (isChild=$isChild)")
         Log.i(TAG_EMOTION, ">> Speaker Mood    : $mood (${"%.2f".format(moodConf * 100)}%)")
         Log.i(TAG_EMOTION, "================================================================")
 
@@ -269,7 +274,9 @@ class AudioEmotionPipeline private constructor(private val context: Context) {
             moodConfidence = moodConf,
             acousticEvent = null,
             eventConfidence = 0f,
-            speakerTag = speakerTag
+            speakerTag = speakerTag,
+            isChildOrBaby = isChild,
+            estimatedPitchHz = pitch
         )
 
         if (mood != lastReportedMood || speakerTag != lastReportedSpeaker) {

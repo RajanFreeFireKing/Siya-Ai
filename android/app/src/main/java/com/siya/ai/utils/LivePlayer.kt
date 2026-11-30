@@ -102,8 +102,17 @@ class MicStreamer(
         if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); return false }
         if (btDevice != null) try { r.setPreferredDevice(btDevice) } catch (_: Exception) {}
         rec = r
+        // Pristine Audio Capture for Universal Baby & Speaker Awareness:
+        // Do NOT enable aggressive NoiseSuppressor so delicate high-pitched baby cooing, babbling,
+        // and soft speech frequencies (300Hz - 3000Hz) are never clipped, muffled, or muted.
         try { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(r.audioSessionId)?.also { it.enabled = true; fx.add(it) } } catch (_: Exception) {}
-        try { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(r.audioSessionId)?.also { it.enabled = true; fx.add(it) } } catch (_: Exception) {}
+        try {
+            if (NoiseSuppressor.isAvailable()) {
+                NoiseSuppressor.create(r.audioSessionId)?.also {
+                    it.enabled = false // Explicitly disable hardware noise suppression to protect baby voices
+                }
+            }
+        } catch (_: Exception) {}
         try { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(r.audioSessionId)?.also { it.enabled = true; fx.add(it) } } catch (_: Exception) {}
         r.startRecording()
         running = true

@@ -63,11 +63,11 @@ class SileroVadDetector(private val context: Context) {
     @Synchronized
     fun process(samples: FloatArray): Float {
         if (!initialized || session == null || ortEnv == null) {
-            // Algorithmic energy VAD fallback: computes RMS speech energy
+            // Algorithmic energy VAD fallback: computes RMS speech energy (tuned for baby & whisper sensitivity)
             var sum = 0.0
             for (s in samples) sum += (s * s)
             val rms = kotlin.math.sqrt(sum / samples.size.coerceAtLeast(1)).toFloat()
-            return ((rms - 0.012f) / 0.030f).coerceIn(0f, 1f)
+            return ((rms - 0.004f) / 0.018f).coerceIn(0f, 1f)
         }
         val env = ortEnv ?: return 0f
         val sess = session ?: return 0f

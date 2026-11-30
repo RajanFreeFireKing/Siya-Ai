@@ -49,6 +49,7 @@ class SpeakerRecognitionEngine private constructor(private val context: Context)
     enum class SpeakerIdentity(val label: String, val tag: String) {
         BOSS("BOSS", "[Speaker: BOSS (Verified Malik)]"),
         STRANGER("STRANGER", "[Speaker: UNKNOWN STRANGER (Not Boss)]"),
+        BABY_KID("BABY_KID", "[Speaker: CHHOTA BACHCHA (Baby/Toddler/Kid)]"),
         UNVERIFIED("UNVERIFIED", "[Speaker: UNVERIFIED]"),
         NOT_CONFIGURED("OPEN", "[Speaker: GUEST (No Boss Enrolled)]")
     }
@@ -56,7 +57,9 @@ class SpeakerRecognitionEngine private constructor(private val context: Context)
     data class VerificationResult(
         val identity: SpeakerIdentity,
         val similarity: Float,
-        val isBoss: Boolean
+        val isBoss: Boolean,
+        val isChildOrBaby: Boolean = false,
+        val pitchF0: Float = 0f
     )
 
     private val prefs: SharedPreferences by lazy {
@@ -171,20 +174,88 @@ class SpeakerRecognitionEngine private constructor(private val context: Context)
     }
 
     /**
-     * Real-time speaker verification against enrolled Boss voiceprint.
+     * Pitch (F0) Estimation via Normalized Autocorrelation.
+     * Computes fundamental vocal frequency in Hz for 16kHz audio.
+     * Child / Baby fundamental pitch is typically 280Hz - 600+ Hz.
+     * Adult female is ~165-255Hz, Adult male is ~85-165Hz.
+     */
+    fun estimatePitchF0(samples: FloatArray): Float {
+        if (samples.size < 512) return 0f
+        val n = minOf(samples.size, 1600)
+        var energy = 0.0
+        for (i in 0 until n) {
+            energy += samples[i] * samples[i]
+        }
+        val rms = sqrt(energy / n)
+        if (rms < 0.005) return 0f // Too quiet or unvoiced
+
+        // Lag search range for 16kHz:
+        // 80 Hz  -> lag = 16000 / 80 = 200
+        // 750 Hz -> lag = 16000 / 750 = 21
+        val minLag = 21
+        val maxLag = minOf(200, n / 2)
+
+        var bestLag = -1
+        var maxNormCorr = -1.0
+
+        for (lag in minLag..maxLag) {
+            var sumXY = 0.0
+            var sumXX = 0.0
+            var sumYY = 0.0
+            val len = n - lag
+            for (i in 0 until len) {
+                val x = samples[i].toDouble()
+                val y = samples[i + lag].toDouble()
+                sumXY += x * y
+                sumXX += x * x
+                sumYY += y * y
+            }
+            val denom = sqrt(sumXX * sumYY)
+            if (denom > 1e-6) {
+                val normCorr = sumXY / denom
+                if (normCorr > maxNormCorr) {
+                    maxNormCorr = normCorr
+                    bestLag = lag
+                }
+            }
+        }
+
+        return if (maxNormCorr > 0.35 && bestLag > 0) {
+            (SAMPLE_RATE.toFloat() / bestLag)
+        } else {
+            0f
+        }
+    }
+
+    /**
+     * Real-time speaker verification against enrolled Boss voiceprint and Speaker Age Detection.
      * Takes < 0.2s.
      */
     fun verifySpeaker(samples: FloatArray): VerificationResult {
+        val pitch = estimatePitchF0(samples)
+        val isChild = pitch >= 270f
+
+        if (isChild) {
+            Log.i(TAG, "Speaker detected as BABY/KID (Acoustic Pitch = ${pitch.toInt()} Hz)")
+            return VerificationResult(
+                identity = SpeakerIdentity.BABY_KID,
+                similarity = 0f,
+                isBoss = false,
+                isChildOrBaby = true,
+                pitchF0 = pitch
+            )
+        }
+
         val boss = bossEmbedding
         if (!isBossEnrolled() || boss == null) {
-            return VerificationResult(SpeakerIdentity.NOT_CONFIGURED, 0f, isBoss = true)
+            return VerificationResult(SpeakerIdentity.NOT_CONFIGURED, 0f, isBoss = true, isChildOrBaby = false, pitchF0 = pitch)
         }
 
         val liveEmbedding = extractEmbedding(samples)
-            ?: return VerificationResult(SpeakerIdentity.BOSS, 0.95f, isBoss = true)
+            ?: return VerificationResult(SpeakerIdentity.BOSS, 0.95f, isBoss = true, isChildOrBaby = false, pitchF0 = pitch)
 
         val similarity = cosineSimilarity(liveEmbedding, boss)
-        Log.d(TAG, "Speaker Verification Cosine Similarity: ${"%.3f".format(similarity)}")
+        Log.d(TAG, "Speaker Verification Cosine Similarity: ${"%.3f".format(similarity)}, Pitch: ${pitch.toInt()} Hz")
 
         val identity = when {
             similarity >= BOSS_MATCH_THRESHOLD -> SpeakerIdentity.BOSS
@@ -192,7 +263,7 @@ class SpeakerRecognitionEngine private constructor(private val context: Context)
             else -> SpeakerIdentity.UNVERIFIED
         }
 
-        return VerificationResult(identity, similarity, isBoss = identity == SpeakerIdentity.BOSS)
+        return VerificationResult(identity, similarity, isBoss = identity == SpeakerIdentity.BOSS, isChildOrBaby = false, pitchF0 = pitch)
     }
 
     /**
