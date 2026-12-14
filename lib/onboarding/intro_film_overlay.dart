@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -27,7 +28,7 @@ const List<_CapabilitySpec> _kCapabilities = [
   _CapabilitySpec(Icons.phone_android_rounded, 'Screen', 'Screen', Color(0xFFA78BFA)),
 ];
 
-/// Full 30-second audio-synced celestial Intro Film replicating Maya's choreography for SIYA.
+/// Full 30-second audio-synced celestial Intro Film with frosted Glassmorphism HUD & SIYA emblem.
 class IntroFilmOverlay extends StatefulWidget {
   const IntroFilmOverlay({
     super.key,
@@ -37,7 +38,6 @@ class IntroFilmOverlay extends StatefulWidget {
     required this.onLangChanged,
     required this.onMuteToggled,
     required this.onFinished,
-    required this.onSkipped,
   });
 
   final SiyaBridge bridge;
@@ -46,7 +46,6 @@ class IntroFilmOverlay extends StatefulWidget {
   final ValueChanged<String> onLangChanged;
   final VoidCallback onMuteToggled;
   final VoidCallback onFinished;
-  final VoidCallback onSkipped;
 
   @override
   State<IntroFilmOverlay> createState() => _IntroFilmOverlayState();
@@ -64,7 +63,7 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
   double _syncAccum = 0.0;
   bool _syncInFlight = false;
 
-  int _activeLine = 0; // 0 = none, 1..4 = film line
+  int _activeLine = 0;
 
   @override
   void initState() {
@@ -164,15 +163,6 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
     if (mounted) widget.onFinished();
   }
 
-  Future<void> _handleSkipPressed() async {
-    if (_exiting) return;
-    setState(() => _exiting = true);
-    HapticFeedback.selectionClick();
-    await widget.bridge.stopIntroAudio();
-    await widget.bridge.markIntroSeen();
-    if (mounted) widget.onSkipped();
-  }
-
   @override
   void dispose() {
     _ticker.dispose();
@@ -186,14 +176,14 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
 
   @override
   Widget build(BuildContext context) {
+    const palette = OnbPalettes.film;
     final media = MediaQuery.of(context);
     final w = media.size.width;
     final h = media.size.height;
     final cx = w * 0.5;
-    final cy = (h >= w ? 0.40 : 0.38) * h;
-    final bigR = math.min(w * 0.47, (h * 0.36) / 0.82);
+    final cy = (h >= w ? 0.36 : 0.34) * h;
+    final bigR = math.min(w * 0.45, (h * 0.34) / 0.82);
 
-    // Camera impact shake around t = 12.0s
     var shakeX = 0.0;
     var shakeY = 0.0;
     if (_started && _filmSec >= 12.0 && _filmSec <= 12.8) {
@@ -203,18 +193,17 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
       shakeY = amp * math.cos(dtDrop * 47.0);
     }
 
-    // Icon burst visibility [12.25s .. 22.8s] with BackOut entry & swirl collapse
-    final capRadius = math.min(w * 0.35, h * 0.215);
+    final capRadius = math.min(w * 0.34, h * 0.21);
     final collapseT = _started ? _smoothStep(18.6, 22.8, _filmSec) : 0.0;
-
-    // SIYA Brand reveal (24.0s+) & CTA reveal (26.7s+)
-    final brandAppear = _started ? Curves.easeOutCubic.transform(_smoothStep(23.9, 25.0, _filmSec)) : 0.0;
-    final ctaAppear = _started ? Curves.easeOutCubic.transform(_smoothStep(26.7, 27.6, _filmSec)) : 0.0;
+    final brandAppear =
+        _started ? Curves.easeOutCubic.transform(_smoothStep(23.9, 25.0, _filmSec)) : 0.0;
+    final ctaAppear =
+        _started ? Curves.easeOutCubic.transform(_smoothStep(26.7, 27.6, _filmSec)) : 0.0;
 
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Stage canvas + shake layer
+        // Stage canvas + damped impact shake
         Transform.translate(
           offset: Offset(shakeX, shakeY),
           child: Stack(
@@ -229,6 +218,7 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
                   bigR: bigR,
                   capRadius: capRadius,
                   collapseT: collapseT,
+                  palette: palette,
                 ),
                 child: const SizedBox.expand(),
               ),
@@ -248,106 +238,120 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
             ),
           ),
 
-        // Pre-touch prompt ("Roshni ko chhuo")
+        // Pre-touch prompt frosted glass pill ("Roshni ko chhuo")
         if (!_started)
-          IgnorePointer(
-            child: Center(
-              child: Padding(
-                padding: EdgeInsets.only(top: h * 0.28),
-                child: AnimatedOpacity(
-                  opacity: 0.72 + 0.28 * math.sin(_idleSec * 2.2),
-                  duration: Duration.zero,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        OnbStrings.touchPrompt(widget.lang),
-                        style: OnbType.hudStatement.copyWith(
-                          fontSize: 22,
-                          letterSpacing: 1.0,
-                          color: OnbColors.ice,
-                          shadows: [
-                            Shadow(
-                              color: OnbColors.primary.withOpacity(0.55),
-                              blurRadius: 18,
-                            ),
-                          ],
+          Positioned(
+            left: 36,
+            right: 36,
+            top: cy + bigR * 0.45,
+            child: IgnorePointer(
+              child: AnimatedOpacity(
+                opacity: 0.78 + 0.22 * math.sin(_idleSec * 2.2),
+                duration: Duration.zero,
+                child: Center(
+                  child: FrostedGlassContainer(
+                    borderRadius: 24,
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                    accentColor: palette.accent,
+                    highlighted: true,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          OnbStrings.touchPrompt(widget.lang),
+                          textAlign: TextAlign.center,
+                          style: OnbType.hudStatement.copyWith(
+                            fontSize: 22,
+                            letterSpacing: 1.0,
+                            color: palette.accentSoft,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        OnbStrings.touchSub(widget.lang),
-                        style: OnbType.label.copyWith(color: OnbColors.muted),
-                      ),
-                    ],
+                        const SizedBox(height: 6),
+                        Text(
+                          OnbStrings.touchSub(widget.lang),
+                          textAlign: TextAlign.center,
+                          style: OnbType.label.copyWith(color: OnbColors.soft),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
           ),
 
-        // SIYA Title reveal (24.0s+)
+        // Stylish Futuristic SIYA Glass Emblem Reveal (24.0s+)
         if (_started && brandAppear > 0.01)
           Positioned(
             left: 24,
             right: 24,
-            top: cy + bigR * 0.42,
+            top: cy + bigR * 0.34,
             child: IgnorePointer(
               child: Opacity(
                 opacity: brandAppear,
                 child: Transform.translate(
                   offset: Offset(0, 18.0 * (1.0 - brandAppear)),
-                  child: _SiyaShimmerTitle(timeSec: _filmSec),
+                  child: _SiyaFuturisticEmblem(timeSec: _filmSec),
                 ),
               ),
             ),
           ),
 
-        // Animated dialogue statements (Lines 1..4)
+        // Frosted Glass Caption Pill for Film Lines 1..4
         if (_started && _activeLine != 0)
           Positioned(
-            left: 24,
-            right: 24,
-            bottom: media.padding.bottom + (ctaAppear > 0.05 ? 116 : 64),
+            left: 20,
+            right: 20,
+            bottom: media.padding.bottom + (ctaAppear > 0.05 ? 114 : 46),
             child: IgnorePointer(
               child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 420),
-                child: _buildLineWidget(_activeLine),
+                duration: const Duration(milliseconds: 400),
+                child: _buildLineWidget(_activeLine, palette),
               ),
             ),
           ),
 
-        // Primary CTA button ("Chalo, shuru karte hain", slides up 24dp at 26.7s)
+        // Primary Glowing Glass-Gradient CTA ("Chalo, shuru karte hain")
         if (_started && ctaAppear > 0.01)
           Positioned(
-            left: 32,
-            right: 32,
-            bottom: media.padding.bottom + 36,
+            left: 28,
+            right: 28,
+            bottom: media.padding.bottom + 34,
             child: Opacity(
               opacity: ctaAppear,
               child: Transform.translate(
                 offset: Offset(0, 24.0 * (1.0 - ctaAppear)),
-                child: _BeginCtaButton(
+                child: GlowingGlassButton(
                   label: OnbStrings.filmCta(widget.lang),
+                  accentColor: palette.accent,
+                  deepColor: palette.accentDeep,
                   pulse: 0.5 + 0.5 * math.sin(_filmSec * 2.8),
+                  icon: Icons.arrow_forward_rounded,
                   onTap: _handleBeginPressed,
                 ),
               ),
             ),
           ),
 
-        // Top HUD Controls: Mute + Language Toggle + Skip Pill
+        // Top HUD Controls (Mute glass circle + HI/EN glass pill — zero Skip button)
         Positioned(
-          top: media.padding.top + 8,
-          left: 14,
-          right: 14,
+          top: media.padding.top + 10,
+          left: 16,
+          right: 16,
           child: Row(
             children: [
-              _HudMuteButton(muted: widget.muted, onTap: widget.onMuteToggled),
-              const SizedBox(width: 8),
-              _HudLangPill(lang: widget.lang, onChanged: widget.onLangChanged),
+              GlassIconPillButton(
+                icon: widget.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                iconColor: widget.muted ? OnbColors.muted : OnbColors.white,
+                accentColor: palette.accent,
+                onTap: widget.onMuteToggled,
+              ),
               const Spacer(),
-              _HudSkipButton(label: OnbStrings.skip(widget.lang), onTap: _handleSkipPressed),
+              GlassLanguagePill(
+                lang: widget.lang,
+                accentColor: palette.accent,
+                onChanged: widget.onLangChanged,
+              ),
             ],
           ),
         ),
@@ -395,32 +399,42 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: const Color(0xCC0A1326),
-                        border: Border.all(
-                          color: spec.color.withOpacity(0.62),
-                          width: 1.2,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: spec.color.withOpacity(0.32),
-                            blurRadius: 16,
+                    ClipOval(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                        child: Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Color.alphaBlend(
+                              Colors.white.withOpacity(0.10),
+                              const Color(0x99060D1E),
+                            ),
+                            border: Border.all(
+                              color: spec.color.withOpacity(0.75),
+                              width: 1.3,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: spec.color.withOpacity(0.42),
+                                blurRadius: 16,
+                              ),
+                            ],
                           ),
-                        ],
+                          child: Icon(spec.icon, color: spec.color, size: 22),
+                        ),
                       ),
-                      child: Icon(spec.icon, color: spec.color, size: 22),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 5),
                     Text(
                       widget.lang == 'en' ? spec.labelEn : spec.labelHi,
                       style: OnbType.label.copyWith(
-                        fontSize: 11,
-                        color: OnbColors.soft.withOpacity(0.9),
+                        fontSize: 11.5,
+                        color: OnbColors.white,
+                        fontWeight: FontWeight.w700,
                         letterSpacing: 0.4,
+                        shadows: OnbType.softTextShadow,
                       ),
                     ),
                   ],
@@ -434,21 +448,29 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
     return widgets;
   }
 
-  Widget _buildLineWidget(int line) {
+  Widget _buildLineWidget(int line, StagePalette palette) {
     final (keyStr, text, durMs, style) = switch (line) {
       1 => ('line_1_${widget.lang}', OnbStrings.filmLine1(widget.lang), 8800, OnbType.filmStatement),
       2 => ('line_2_${widget.lang}', OnbStrings.filmLine2(widget.lang), 5200, OnbType.filmStatement),
       3 => ('line_3_${widget.lang}', OnbStrings.filmLine3(widget.lang), 4800, OnbType.filmStatement),
-      _ => ('line_4_${widget.lang}', OnbStrings.filmLine4(widget.lang), 2200, OnbType.hudStatement.copyWith(color: OnbColors.soft)),
+      _ => ('line_4_${widget.lang}', OnbStrings.filmLine4(widget.lang), 2200, OnbType.hudStatement),
     };
 
     return KeyedSubtree(
       key: ValueKey(keyStr),
-      child: HudAnimatedText(
-        text: text,
-        durationMs: durMs,
-        style: style,
-        textAlign: TextAlign.center,
+      child: FrostedGlassContainer(
+        borderRadius: 22,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        accentColor: palette.accent,
+        fillOpacity: 0.08,
+        child: HudAnimatedText(
+          text: text,
+          durationMs: durMs,
+          style: style,
+          accentColor: palette.accentSoft,
+          deepAccentColor: palette.accentDeep,
+          textAlign: TextAlign.center,
+        ),
       ),
     );
   }
@@ -463,6 +485,7 @@ class _IntroChoreographyPainter extends CustomPainter {
     required this.bigR,
     required this.capRadius,
     required this.collapseT,
+    required this.palette,
   });
 
   final bool started;
@@ -472,6 +495,7 @@ class _IntroChoreographyPainter extends CustomPainter {
   final double bigR;
   final double capRadius;
   final double collapseT;
+  final StagePalette palette;
 
   double _smooth(double a, double b, double x) {
     final t = ((x - a) / (b - a)).clamp(0.0, 1.0);
@@ -484,25 +508,25 @@ class _IntroChoreographyPainter extends CustomPainter {
     final h = size.height;
 
     if (!started) {
-      // Gentle breathing celestial seed before touch
       final breath = 0.5 + 0.5 * math.sin(idleSec * 2.2);
-      final haloR = bigR * (0.28 + 0.08 * breath);
+      final haloR = bigR * (0.32 + 0.09 * breath);
       canvas.drawCircle(
         center,
         haloR,
         Paint()
           ..shader = RadialGradient(
             colors: [
-              OnbColors.ice.withOpacity(0.55 + 0.2 * breath),
-              OnbColors.primary.withOpacity(0.22),
-              OnbColors.primary.withOpacity(0.0),
+              palette.accentSoft.withOpacity(0.60 + 0.2 * breath),
+              palette.accent.withOpacity(0.28),
+              palette.accentDeep.withOpacity(0.0),
             ],
+            stops: const [0.0, 0.45, 1.0],
           ).createShader(Rect.fromCircle(center: center, radius: haloR)),
       );
       canvas.drawCircle(
         center,
-        6.0 + 2.5 * breath,
-        Paint()..color = OnbColors.white.withOpacity(0.95),
+        7.0 + 2.5 * breath,
+        Paint()..color = OnbColors.white.withOpacity(0.98),
       );
       return;
     }
@@ -521,13 +545,13 @@ class _IntroChoreographyPainter extends CustomPainter {
           rad,
           Paint()
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.4 * (1.0 - p)
-            ..color = OnbColors.ice.withOpacity(0.45 * (1.0 - p)),
+            ..strokeWidth = 1.6 * (1.0 - p)
+            ..color = palette.accentSoft.withOpacity(0.55 * (1.0 - p)),
         );
       }
     }
 
-    // 2. 6-ring constellation wakeup during 0..12s and after 23.5s bloom
+    // 2. 6-ring constellation wakeup
     final postCollapseDim = t < 18.6
         ? 1.0
         : (t < 23.5 ? 1.0 - _smooth(18.6, 22.8, t) : _smooth(23.5, 25.0, t));
@@ -539,14 +563,14 @@ class _IntroChoreographyPainter extends CustomPainter {
       final dotPaint = Paint()..style = PaintingStyle.fill;
       final ringPaint = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.6;
+        ..strokeWidth = 0.7;
 
       for (var r = 0; r < radii.length; r++) {
         final rReveal = _smooth(0.15 * r, 0.15 * r + 1.2, t);
         if (rReveal <= 0.01) continue;
         final rx = bigR * radii[r] * rReveal;
         final ry = rx * 0.82;
-        ringPaint.color = OnbColors.ice.withOpacity(0.10 * ringFade * rReveal);
+        ringPaint.color = palette.accentSoft.withOpacity(0.14 * ringFade * rReveal);
         canvas.drawOval(
           Rect.fromCenter(center: center, width: rx * 2, height: ry * 2),
           ringPaint,
@@ -560,9 +584,9 @@ class _IntroChoreographyPainter extends CustomPainter {
           final px = center.dx + rx * math.cos(theta);
           final py = center.dy + ry * math.sin(theta);
           final tw = 0.65 + 0.35 * math.sin(t * 2.8 + i * 0.7 + r);
-          dotPaint.color = ((i % 7 == 0) ? OnbColors.gold : OnbColors.ice)
-              .withOpacity((0.52 * ringFade * rReveal * tw).clamp(0.0, 1.0));
-          canvas.drawCircle(Offset(px, py), (i % 5 == 0 ? 1.9 : 1.15), dotPaint);
+          dotPaint.color = ((i % 7 == 0) ? OnbColors.gold : palette.accentSoft)
+              .withOpacity((0.62 * ringFade * rReveal * tw).clamp(0.0, 1.0));
+          canvas.drawCircle(Offset(px, py), (i % 5 == 0 ? 2.0 : 1.2), dotPaint);
         }
       }
     }
@@ -570,10 +594,10 @@ class _IntroChoreographyPainter extends CustomPainter {
     // 3. 44 Inward Constellation Pulses between 1.6s .. 11.8s
     if (t >= 1.6 && t <= 12.1) {
       final pulsePaint = Paint()..style = PaintingStyle.fill;
-      final rayPaint = Paint()..strokeWidth = 1.1;
+      final rayPaint = Paint()..strokeWidth = 1.2;
+      const life = 0.85;
       for (var i = 0; i < 44; i++) {
         final spawn = 1.6 + (i / 44.0) * 9.5;
-        final life = 0.85;
         if (t < spawn || t > spawn + life) continue;
         final p = (t - spawn) / life;
         final ease = Curves.easeInCubic.transform(p);
@@ -586,21 +610,21 @@ class _IntroChoreographyPainter extends CustomPainter {
         final alpha = math.sin(p * math.pi).clamp(0.0, 1.0);
 
         rayPaint.shader = LinearGradient(
-          colors: [OnbColors.ice.withOpacity(0.0), OnbColors.white.withOpacity(0.75 * alpha)],
+          colors: [palette.accentSoft.withOpacity(0.0), OnbColors.white.withOpacity(0.85 * alpha)],
         ).createShader(Rect.fromPoints(tail, head));
         canvas.drawLine(tail, head, rayPaint);
-        pulsePaint.color = OnbColors.white.withOpacity(0.9 * alpha);
-        canvas.drawCircle(head, 1.8, pulsePaint);
+        pulsePaint.color = OnbColors.white.withOpacity(0.92 * alpha);
+        canvas.drawCircle(head, 1.9, pulsePaint);
       }
     }
 
-    // 4. Filaments connecting center core to the 7 capability badges (12.2s .. 22.8s)
+    // 4. Filaments connecting center core to the 7 capability badges
     if (t >= 12.2 && t <= 22.9) {
       final collapseEase = Curves.easeInCubic.transform(collapseT);
       final spiralAngle = collapseT * collapseT * 2.6;
       final linePaint = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.15;
+        ..strokeWidth = 1.25;
 
       for (var i = 0; i < _kCapabilities.length; i++) {
         final popStart = 12.22 + i * 0.22;
@@ -611,10 +635,10 @@ class _IntroChoreographyPainter extends CustomPainter {
         final r = capRadius * (1.0 - collapseEase) * Curves.easeOutBack.transform(popRaw).clamp(0.0, 1.12);
         final p = Offset(center.dx + r * math.cos(angle), center.dy + r * math.sin(angle));
         final spec = _kCapabilities[i];
-        final alpha = (0.34 * popRaw * (1.0 - collapseEase)).clamp(0.0, 1.0);
+        final alpha = (0.42 * popRaw * (1.0 - collapseEase)).clamp(0.0, 1.0);
         linePaint.shader = LinearGradient(
           colors: [
-            OnbColors.ice.withOpacity(alpha * 0.8),
+            palette.accentSoft.withOpacity(alpha * 0.85),
             spec.color.withOpacity(alpha),
           ],
         ).createShader(Rect.fromPoints(center, p));
@@ -626,10 +650,10 @@ class _IntroChoreographyPainter extends CustomPainter {
     if (t >= 12.0 && t <= 13.2) {
       final dtDrop = t - 12.0;
       if (dtDrop <= 0.6) {
-        final flashAlpha = (0.58 * math.exp(-dtDrop * 6.0)).clamp(0.0, 1.0);
+        final flashAlpha = (0.48 * math.exp(-dtDrop * 6.0)).clamp(0.0, 1.0);
         canvas.drawRect(
           Offset.zero & size,
-          Paint()..color = OnbColors.ice.withOpacity(flashAlpha),
+          Paint()..color = palette.accentSoft.withOpacity(flashAlpha),
         );
       }
       final waveP = (dtDrop / 1.15).clamp(0.0, 1.0);
@@ -640,11 +664,11 @@ class _IntroChoreographyPainter extends CustomPainter {
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 3.2 * (1.0 - waveP)
-          ..color = OnbColors.white.withOpacity(0.85 * (1.0 - waveP)),
+          ..color = OnbColors.white.withOpacity(0.88 * (1.0 - waveP)),
       );
     }
 
-    // 6. Central Core Progression (tension -> pinch -> 23.5s golden-ice bloom -> steady halo)
+    // 6. Central Core Progression
     var coreScale = 1.0;
     var bloomGlow = 0.0;
     if (t >= 18.6 && t < 23.5) {
@@ -660,15 +684,15 @@ class _IntroChoreographyPainter extends CustomPainter {
     final haloR = bigR * (0.48 + 0.35 * bloomGlow + voicePulse) * coreScale;
     final coreR = bigR * (0.14 + 0.06 * bloomGlow) * coreScale;
 
-    final haloColor = Color.lerp(OnbColors.primary, OnbColors.gold, bloomGlow * 0.6)!;
+    final haloColor = Color.lerp(palette.accent, OnbColors.gold, bloomGlow * 0.55)!;
     canvas.drawCircle(
       center,
       haloR,
       Paint()
         ..shader = RadialGradient(
           colors: [
-            haloColor.withOpacity((0.55 + 0.32 * bloomGlow).clamp(0.0, 1.0)),
-            OnbColors.ice.withOpacity((0.20 + 0.15 * bloomGlow).clamp(0.0, 1.0)),
+            haloColor.withOpacity((0.58 + 0.30 * bloomGlow).clamp(0.0, 1.0)),
+            palette.accentSoft.withOpacity((0.22 + 0.14 * bloomGlow).clamp(0.0, 1.0)),
             haloColor.withOpacity(0.0),
           ],
           stops: const [0.0, 0.48, 1.0],
@@ -681,9 +705,9 @@ class _IntroChoreographyPainter extends CustomPainter {
       Paint()
         ..shader = RadialGradient(
           colors: [
-            OnbColors.white.withOpacity(0.96),
-            OnbColors.ice.withOpacity(0.76),
-            OnbColors.primary.withOpacity(0.0),
+            OnbColors.white.withOpacity(0.98),
+            palette.accentSoft.withOpacity(0.78),
+            palette.accentDeep.withOpacity(0.0),
           ],
         ).createShader(Rect.fromCircle(center: center, radius: coreR)),
     );
@@ -691,7 +715,7 @@ class _IntroChoreographyPainter extends CustomPainter {
     // 23.5s supernova bloom radial wash
     if (t >= 23.5 && t <= 24.9) {
       final p = (t - 23.5) / 1.4;
-      final washAlpha = (0.42 * (1.0 - p)).clamp(0.0, 1.0);
+      final washAlpha = (0.40 * (1.0 - p)).clamp(0.0, 1.0);
       final washR = math.max(w, h) * 0.72 * Curves.easeOutCubic.transform(p);
       canvas.drawCircle(
         center,
@@ -699,9 +723,9 @@ class _IntroChoreographyPainter extends CustomPainter {
         Paint()
           ..shader = RadialGradient(
             colors: [
-              OnbColors.gold.withOpacity(washAlpha * 0.7),
-              OnbColors.ice.withOpacity(washAlpha * 0.35),
-              OnbColors.ice.withOpacity(0.0),
+              OnbColors.gold.withOpacity(washAlpha * 0.68),
+              palette.accentSoft.withOpacity(washAlpha * 0.35),
+              palette.accent.withOpacity(0.0),
             ],
           ).createShader(Rect.fromCircle(center: center, radius: washR)),
       );
@@ -712,218 +736,100 @@ class _IntroChoreographyPainter extends CustomPainter {
   bool shouldRepaint(covariant _IntroChoreographyPainter oldDelegate) => true;
 }
 
-class _SiyaShimmerTitle extends StatelessWidget {
-  const _SiyaShimmerTitle({required this.timeSec});
+/// Futuristic "SIYA" metallic glass emblem with white-cyan-gold gradient,
+/// multi-layer neon outer glow, and frosted glass framing.
+class _SiyaFuturisticEmblem extends StatelessWidget {
+  const _SiyaFuturisticEmblem({required this.timeSec});
   final double timeSec;
 
   @override
   Widget build(BuildContext context) {
     final cycle = (timeSec % 3.6) / 3.6;
     final sweep = -0.35 + cycle * 1.7;
+    const accent = Color(0xFF00D4FF);
+
+    final glowShadows = [
+      Shadow(color: Colors.black.withOpacity(0.70), blurRadius: 12, offset: const Offset(0, 3)),
+      Shadow(color: accent.withOpacity(0.85), blurRadius: 24),
+      Shadow(color: OnbColors.primary.withOpacity(0.65), blurRadius: 42),
+      Shadow(color: OnbColors.gold.withOpacity(0.35), blurRadius: 16),
+    ];
 
     return Center(
-      child: ShaderMask(
-        blendMode: BlendMode.srcIn,
-        shaderCallback: (bounds) => LinearGradient(
-          begin: Alignment(sweep - 0.35, -0.2),
-          end: Alignment(sweep + 0.35, 0.2),
-          colors: const [
-            OnbColors.soft,
-            OnbColors.white,
-            OnbColors.ice,
-            OnbColors.gold,
-            OnbColors.soft,
-          ],
-          stops: const [0.0, 0.35, 0.5, 0.65, 1.0],
-        ).createShader(bounds),
-        child: Text(
-          OnbStrings.brandTitle,
-          style: OnbType.heroTitle.copyWith(
-            fontSize: 40,
-            letterSpacing: 8.5,
-            color: Colors.white,
-            shadows: [
-              Shadow(
-                color: OnbColors.ice.withOpacity(0.65),
-                blurRadius: 24,
-              ),
-              Shadow(
-                color: OnbColors.primary.withOpacity(0.45),
-                blurRadius: 42,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _BeginCtaButton extends StatelessWidget {
-  const _BeginCtaButton({
-    required this.label,
-    required this.pulse,
-    required this.onTap,
-  });
-
-  final String label;
-  final double pulse;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        height: 54,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(28),
-          gradient: const LinearGradient(
-            colors: [Color(0xFF1795FD), Color(0xFF3BB2FF)],
-          ),
-          border: Border.all(
-            color: OnbColors.ice.withOpacity(0.6 + 0.25 * pulse),
-            width: 1.2,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: OnbColors.primary.withOpacity(0.32 + 0.22 * pulse),
-              blurRadius: 22,
-              offset: const Offset(0, 6),
-            ),
-          ],
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(label, style: OnbType.cta),
-            const SizedBox(width: 8),
-            const Icon(Icons.arrow_forward_rounded, color: OnbColors.white, size: 19),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _HudMuteButton extends StatelessWidget {
-  const _HudMuteButton({required this.muted, required this.onTap});
-  final bool muted;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(24),
-      child: Container(
-        width: 48,
-        height: 48,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: OnbColors.subtleFill,
-          border: Border.all(color: OnbColors.border),
-        ),
-        child: Icon(
-          muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-          color: muted ? OnbColors.muted : OnbColors.soft,
-          size: 20,
-        ),
-      ),
-    );
-  }
-}
-
-class _HudLangPill extends StatelessWidget {
-  const _HudLangPill({required this.lang, required this.onChanged});
-  final String lang;
-  final ValueChanged<String> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 36,
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        color: OnbColors.subtleFill,
-        border: Border.all(color: OnbColors.border),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _LangChip(label: 'HI', active: lang != 'en', onTap: () => onChanged('hi')),
-          _LangChip(label: 'EN', active: lang == 'en', onTap: () => onChanged('en')),
-        ],
-      ),
-    );
-  }
-}
-
-class _LangChip extends StatelessWidget {
-  const _LangChip({required this.label, required this.active, required this.onTap});
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          color: active ? OnbColors.primary.withOpacity(0.28) : Colors.transparent,
-          border: active ? Border.all(color: OnbColors.ice.withOpacity(0.55), width: 0.8) : null,
-        ),
-        child: Text(
-          label,
-          style: OnbType.label.copyWith(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            color: active ? OnbColors.white : OnbColors.muted,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _HudSkipButton extends StatelessWidget {
-  const _HudSkipButton({required this.label, required this.onTap});
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(22),
-      child: Container(
-        height: 44,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(22),
-          color: OnbColors.subtleFill,
-          border: Border.all(color: OnbColors.border),
-        ),
-        child: Row(
+      child: FrostedGlassContainer(
+        borderRadius: 28,
+        blurSigma: 20,
+        fillOpacity: 0.10,
+        accentColor: accent,
+        highlighted: true,
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
+        child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              label,
-              style: OnbType.label.copyWith(
-                fontSize: 13.5,
-                color: OnbColors.soft,
-                fontWeight: FontWeight.w600,
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.auto_awesome_rounded, color: OnbColors.gold, size: 15),
+                const SizedBox(width: 12),
+                Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    // Multi-layer neon outer glow cleanly beneath metallic gradient text
+                    Text(
+                      OnbStrings.brandTitle,
+                      style: OnbType.heroTitle.copyWith(
+                        fontSize: 44,
+                        letterSpacing: 11.0,
+                        color: Colors.transparent,
+                        shadows: glowShadows,
+                      ),
+                    ),
+                    ShaderMask(
+                      blendMode: BlendMode.srcIn,
+                      shaderCallback: (bounds) => LinearGradient(
+                        begin: Alignment(sweep - 0.5, -0.3),
+                        end: Alignment(sweep + 0.5, 0.3),
+                        colors: const [
+                          OnbColors.white,
+                          Color(0xFF8FF3FF),
+                          OnbColors.gold,
+                          OnbColors.white,
+                        ],
+                        stops: const [0.0, 0.35, 0.65, 1.0],
+                      ).createShader(bounds),
+                      child: Text(
+                        OnbStrings.brandTitle,
+                        style: OnbType.heroTitle.copyWith(
+                          fontSize: 44,
+                          letterSpacing: 11.0,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 12),
+                const Icon(Icons.auto_awesome_rounded, color: Color(0xFF8FF3FF), size: 15),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                color: accent.withOpacity(0.14),
+                border: Border.all(color: Colors.white.withOpacity(0.24), width: 0.8),
+              ),
+              child: Text(
+                OnbStrings.brandTagline,
+                style: OnbType.label.copyWith(
+                  fontSize: 10.5,
+                  letterSpacing: 2.6,
+                  fontWeight: FontWeight.w700,
+                  color: const Color(0xFFD6F6FF),
+                ),
               ),
             ),
-            const SizedBox(width: 4),
-            const Icon(Icons.chevron_right_rounded, color: OnbColors.ice, size: 17),
           ],
         ),
       ),

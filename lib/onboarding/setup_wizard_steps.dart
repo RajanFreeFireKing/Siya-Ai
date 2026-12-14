@@ -8,120 +8,16 @@ import 'onboarding_theme.dart';
 /// Callback signature allowing steps to trigger pre-recorded voice cues & synchronized HUD captions.
 typedef CueTrigger = void Function(OnbCueSpec cue);
 
-/// Shared dark-glass card container used across Steps 1-3.
-class _GlassCard extends StatelessWidget {
-  const _GlassCard({
-    required this.child,
-    this.padding = const EdgeInsets.all(14),
-    this.highlighted = false,
-  });
-
-  final Widget child;
-  final EdgeInsetsGeometry padding;
-  final bool highlighted;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: highlighted ? const Color(0x221795FD) : OnbColors.cardFill,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: highlighted ? OnbColors.ice.withOpacity(0.55) : OnbColors.cardBorder,
-          width: highlighted ? 1.2 : 1.0,
-        ),
-      ),
-      child: child,
-    );
-  }
-}
-
-class _PrimaryWizardButton extends StatelessWidget {
-  const _PrimaryWizardButton({
+class _SecondaryGlassButton extends StatelessWidget {
+  const _SecondaryGlassButton({
     required this.label,
-    required this.enabled,
-    required this.onTap,
-    this.loading = false,
-    this.icon,
-  });
-
-  final String label;
-  final bool enabled;
-  final bool loading;
-  final VoidCallback onTap;
-  final IconData? icon;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: loading ? null : onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        height: 52,
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(26),
-          gradient: enabled
-              ? const LinearGradient(colors: [Color(0xFF1795FD), Color(0xFF3CB5FF)])
-              : null,
-          color: enabled ? null : OnbColors.subtleFill,
-          border: Border.all(
-            color: enabled ? OnbColors.ice.withOpacity(0.65) : OnbColors.border,
-          ),
-          boxShadow: enabled
-              ? [
-                  BoxShadow(
-                    color: OnbColors.primary.withOpacity(0.32),
-                    blurRadius: 18,
-                    offset: const Offset(0, 5),
-                  ),
-                ]
-              : null,
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (loading) ...[
-              const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.2,
-                  valueColor: AlwaysStoppedAnimation<Color>(OnbColors.white),
-                ),
-              ),
-              const SizedBox(width: 10),
-            ],
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: OnbType.cta.copyWith(
-                  color: enabled ? OnbColors.white : OnbColors.muted,
-                ),
-              ),
-            ),
-            if (!loading && icon != null) ...[
-              const SizedBox(width: 8),
-              Icon(icon, size: 18, color: enabled ? OnbColors.white : OnbColors.muted),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SecondaryWizardButton extends StatelessWidget {
-  const _SecondaryWizardButton({
-    required this.label,
+    required this.accentColor,
     required this.onTap,
     this.icon,
   });
 
   final String label;
+  final Color accentColor;
   final VoidCallback onTap;
   final IconData? icon;
 
@@ -129,20 +25,18 @@ class _SecondaryWizardButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
-      child: Container(
-        height: 46,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(23),
-          color: OnbColors.subtleFill,
-          border: Border.all(color: OnbColors.border),
-        ),
+      child: FrostedGlassContainer(
+        borderRadius: 24,
+        blurSigma: 18,
+        fillOpacity: 0.08,
+        accentColor: accentColor,
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             if (icon != null) ...[
-              Icon(icon, size: 17, color: OnbColors.ice),
-              const SizedBox(width: 7),
+              Icon(icon, size: 17, color: accentColor),
+              const SizedBox(width: 8),
             ],
             Flexible(
               child: Text(
@@ -151,8 +45,8 @@ class _SecondaryWizardButton extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: OnbType.label.copyWith(
                   fontSize: 14,
-                  color: OnbColors.soft,
-                  fontWeight: FontWeight.w600,
+                  color: OnbColors.white,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ),
@@ -163,7 +57,7 @@ class _SecondaryWizardButton extends StatelessWidget {
   }
 }
 
-/// STEP 1: Gemini API Key setup with AI Studio guide, live verification, and skip fallback.
+/// STEP 1: Gemini API Key setup with frosted Glassmorphism cards (no skip buttons).
 class GeminiKeyStep extends StatefulWidget {
   const GeminiKeyStep({
     super.key,
@@ -198,6 +92,7 @@ class _GeminiKeyStepState extends State<GeminiKeyStep> {
     super.initState();
     _controller = TextEditingController(text: widget.initialKey);
     _controller.addListener(_onTextChanged);
+    _focus.addListener(_onTextChanged);
   }
 
   void _onTextChanged() {
@@ -316,15 +211,10 @@ class _GeminiKeyStepState extends State<GeminiKeyStep> {
     if (mounted) widget.onNext();
   }
 
-  Future<void> _handleSkip() async {
-    widget.playCue(OnbCues.keySkip);
-    await Future<void>.delayed(const Duration(milliseconds: 650));
-    if (mounted) widget.onNext();
-  }
-
   @override
   void dispose() {
     _controller.removeListener(_onTextChanged);
+    _focus.removeListener(_onTextChanged);
     _controller.dispose();
     _focus.dispose();
     super.dispose();
@@ -334,34 +224,48 @@ class _GeminiKeyStepState extends State<GeminiKeyStep> {
   Widget build(BuildContext context) {
     final lang = widget.lang;
     final hasInput = _controller.text.trim().isNotEmpty;
+    const palette = OnbPalettes.key;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _GlassCard(
+        FrostedGlassContainer(
+          borderRadius: 22,
+          padding: const EdgeInsets.all(16),
+          accentColor: palette.accent,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  const Icon(Icons.auto_awesome_rounded, color: OnbColors.gold, size: 18),
-                  const SizedBox(width: 8),
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: palette.accent.withOpacity(0.22),
+                      border: Border.all(color: palette.accentSoft.withOpacity(0.5)),
+                    ),
+                    child: const Icon(Icons.auto_awesome_rounded, color: OnbColors.gold, size: 16),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(OnbStrings.keyTitle(lang), style: OnbType.cardTitle),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              _NumberedGuideRow(numText: '1', text: OnbStrings.keyStep1(lang)),
-              const SizedBox(height: 8),
-              _NumberedGuideRow(numText: '2', text: OnbStrings.keyStep2(lang)),
-              const SizedBox(height: 8),
-              _NumberedGuideRow(numText: '3', text: OnbStrings.keyStep3(lang)),
-              const SizedBox(height: 8),
-              _NumberedGuideRow(numText: '4', text: OnbStrings.keyStep4(lang)),
-              const SizedBox(height: 12),
-              _SecondaryWizardButton(
+              const SizedBox(height: 14),
+              _NumberedGuideRow(numText: '1', text: OnbStrings.keyStep1(lang), accentColor: palette.accentSoft),
+              const SizedBox(height: 9),
+              _NumberedGuideRow(numText: '2', text: OnbStrings.keyStep2(lang), accentColor: palette.accentSoft),
+              const SizedBox(height: 9),
+              _NumberedGuideRow(numText: '3', text: OnbStrings.keyStep3(lang), accentColor: palette.accentSoft),
+              const SizedBox(height: 9),
+              _NumberedGuideRow(numText: '4', text: OnbStrings.keyStep4(lang), accentColor: palette.accentSoft),
+              const SizedBox(height: 14),
+              _SecondaryGlassButton(
                 label: OnbStrings.getFreeKey(lang),
+                accentColor: palette.accentSoft,
                 icon: Icons.open_in_new_rounded,
                 onTap: _openAiStudio,
               ),
@@ -369,8 +273,11 @@ class _GeminiKeyStepState extends State<GeminiKeyStep> {
           ),
         ),
         const SizedBox(height: 12),
-        _GlassCard(
-          padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
+        FrostedGlassContainer(
+          borderRadius: 20,
+          padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
+          accentColor: palette.accent,
+          highlighted: _focus.hasFocus || hasInput,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -381,12 +288,16 @@ class _GeminiKeyStepState extends State<GeminiKeyStep> {
                       controller: _controller,
                       focusNode: _focus,
                       obscureText: _obscure,
-                      style: OnbType.body.copyWith(color: OnbColors.white, fontSize: 15),
-                      cursorColor: OnbColors.ice,
+                      style: OnbType.body.copyWith(
+                        color: OnbColors.white,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      cursorColor: palette.accentSoft,
                       decoration: InputDecoration(
                         border: InputBorder.none,
                         hintText: OnbStrings.keyHint(lang),
-                        hintStyle: OnbType.body.copyWith(color: OnbColors.dimMuted, fontSize: 14),
+                        hintStyle: OnbType.body.copyWith(color: OnbColors.muted, fontSize: 14),
                         isDense: true,
                       ),
                     ),
@@ -396,42 +307,66 @@ class _GeminiKeyStepState extends State<GeminiKeyStep> {
                     onPressed: () => setState(() => _obscure = !_obscure),
                     icon: Icon(
                       _obscure ? Icons.visibility_off_rounded : Icons.visibility_rounded,
-                      color: OnbColors.muted,
+                      color: OnbColors.soft,
                       size: 20,
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const Divider(height: 12, thickness: 0.7, color: Color(0x28FFFFFF)),
               Row(
                 children: [
-                  TextButton.icon(
-                    onPressed: _pasteFromClipboard,
-                    style: TextButton.styleFrom(
-                      foregroundColor: OnbColors.ice,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      minimumSize: const Size(0, 34),
+                  GestureDetector(
+                    onTap: _pasteFromClipboard,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        color: palette.accent.withOpacity(0.20),
+                        border: Border.all(color: palette.accentSoft.withOpacity(0.45)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.content_paste_rounded, size: 15, color: palette.accentSoft),
+                          const SizedBox(width: 6),
+                          Text(
+                            OnbStrings.pasteKey(lang),
+                            style: OnbType.label.copyWith(color: OnbColors.white, fontSize: 12.5),
+                          ),
+                        ],
+                      ),
                     ),
-                    icon: const Icon(Icons.content_paste_rounded, size: 16),
-                    label: Text(OnbStrings.pasteKey(lang), style: OnbType.label.copyWith(color: OnbColors.ice)),
                   ),
                   const Spacer(),
                   if (hasInput)
-                    Text(
-                      _looksLikeGeminiKey(_controller.text) ? 'Format OK' : 'AIza...',
-                      style: OnbType.label.copyWith(
-                        fontSize: 12,
-                        color: _looksLikeGeminiKey(_controller.text) ? OnbColors.ice : OnbColors.pending,
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        color: (_looksLikeGeminiKey(_controller.text)
+                                ? palette.accentSoft
+                                : OnbColors.pending)
+                            .withOpacity(0.18),
+                      ),
+                      child: Text(
+                        _looksLikeGeminiKey(_controller.text) ? 'Format OK' : 'AIza...',
+                        style: OnbType.label.copyWith(
+                          fontSize: 12,
+                          color: _looksLikeGeminiKey(_controller.text)
+                              ? palette.accentSoft
+                              : OnbColors.pending,
+                        ),
                       ),
                     ),
                 ],
               ),
               if (_statusMsg != null) ...[
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 Text(
                   _statusMsg!,
                   style: OnbType.label.copyWith(
-                    color: _statusIsError ? OnbColors.error : OnbColors.ice,
+                    color: _statusIsError ? OnbColors.error : palette.accentSoft,
                     fontSize: 12.5,
                   ),
                 ),
@@ -440,40 +375,33 @@ class _GeminiKeyStepState extends State<GeminiKeyStep> {
           ),
         ),
         const SizedBox(height: 14),
-        _PrimaryWizardButton(
+        GlowingGlassButton(
           label: _testing ? OnbStrings.testingKey(lang) : OnbStrings.saveAndContinue(lang),
           enabled: hasInput,
           loading: _testing,
+          accentColor: palette.accent,
+          deepColor: palette.accentDeep,
           icon: Icons.arrow_forward_rounded,
           onTap: _verifyAndSave,
         ),
         if (_showDirectSave && hasInput) ...[
           const SizedBox(height: 10),
-          _SecondaryWizardButton(
+          _SecondaryGlassButton(
             label: OnbStrings.saveWithoutCheck(lang),
+            accentColor: palette.accentSoft,
             icon: Icons.save_outlined,
             onTap: _saveDirect,
           ),
         ],
         const SizedBox(height: 10),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            TextButton(
-              onPressed: _handleAlreadyHave,
-              child: Text(
-                OnbStrings.alreadyEnteredKey(lang),
-                style: OnbType.label.copyWith(color: OnbColors.muted, fontSize: 12.5),
-              ),
+        Center(
+          child: TextButton(
+            onPressed: _handleAlreadyHave,
+            child: Text(
+              OnbStrings.alreadyEnteredKey(lang),
+              style: OnbType.label.copyWith(color: OnbColors.soft, fontSize: 13),
             ),
-            TextButton(
-              onPressed: _handleSkip,
-              child: Text(
-                OnbStrings.skipForNow(lang),
-                style: OnbType.label.copyWith(color: OnbColors.ice, fontSize: 13),
-              ),
-            ),
-          ],
+          ),
         ),
       ],
     );
@@ -481,9 +409,15 @@ class _GeminiKeyStepState extends State<GeminiKeyStep> {
 }
 
 class _NumberedGuideRow extends StatelessWidget {
-  const _NumberedGuideRow({required this.numText, required this.text});
+  const _NumberedGuideRow({
+    required this.numText,
+    required this.text,
+    required this.accentColor,
+  });
+
   final String numText;
   final String text;
+  final Color accentColor;
 
   @override
   Widget build(BuildContext context) {
@@ -491,21 +425,30 @@ class _NumberedGuideRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Container(
-          width: 22,
-          height: 22,
+          width: 24,
+          height: 24,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: OnbColors.primary.withOpacity(0.22),
-            border: Border.all(color: OnbColors.ice.withOpacity(0.45)),
+            color: accentColor.withOpacity(0.22),
+            border: Border.all(color: accentColor.withOpacity(0.55)),
           ),
           child: Text(
             numText,
-            style: OnbType.label.copyWith(fontSize: 12, color: OnbColors.ice, fontWeight: FontWeight.w700),
+            style: OnbType.label.copyWith(
+              fontSize: 12.5,
+              color: OnbColors.white,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
-        const SizedBox(width: 10),
-        Expanded(child: Text(text, style: OnbType.body.copyWith(fontSize: 13.5))),
+        const SizedBox(width: 11),
+        Expanded(
+          child: Text(
+            text,
+            style: OnbType.body.copyWith(fontSize: 14, color: OnbColors.soft),
+          ),
+        ),
       ],
     );
   }
@@ -627,7 +570,7 @@ const List<_PermItemSpec> _kPermissionSpecs = [
   ),
 ];
 
-/// STEP 2: 10-permission interactive checklist (Microphone mandatory).
+/// STEP 2: 10-permission interactive checklist (Emerald & Teal Glassmorphism theme).
 class PermissionsStep extends StatefulWidget {
   const PermissionsStep({
     super.key,
@@ -710,12 +653,15 @@ class _PermissionsStepState extends State<PermissionsStep> with WidgetsBindingOb
     final lang = widget.lang;
     final micOk = _isGranted('mic_perm');
     final missingAny = _kPermissionSpecs.any((p) => !_isGranted(p.statusKey));
+    const palette = OnbPalettes.permissions;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
+        FrostedGlassContainer(
+          borderRadius: 20,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          accentColor: palette.accent,
           child: Row(
             children: [
               Expanded(
@@ -723,44 +669,58 @@ class _PermissionsStepState extends State<PermissionsStep> with WidgetsBindingOb
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(OnbStrings.permTitle(lang), style: OnbType.cardTitle),
-                    Text(OnbStrings.permSub(lang), style: OnbType.label.copyWith(fontSize: 12)),
+                    const SizedBox(height: 2),
+                    Text(OnbStrings.permSub(lang), style: OnbType.label.copyWith(fontSize: 12.2, color: OnbColors.soft)),
                   ],
                 ),
               ),
               if (missingAny)
-                TextButton(
-                  onPressed: _requestAll,
-                  style: TextButton.styleFrom(
-                    backgroundColor: OnbColors.primary.withOpacity(0.18),
-                    foregroundColor: OnbColors.ice,
-                    shape: RoundedRectangleBorder(
+                GestureDetector(
+                  onTap: _requestAll,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+                    decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(18),
-                      side: BorderSide(color: OnbColors.ice.withOpacity(0.45)),
+                      gradient: LinearGradient(
+                        colors: [
+                          palette.accent.withOpacity(0.35),
+                          palette.accentDeep.withOpacity(0.42),
+                        ],
+                      ),
+                      border: Border.all(color: palette.accentSoft.withOpacity(0.6)),
+                    ),
+                    child: Text(
+                      OnbStrings.allowAll(lang),
+                      style: OnbType.label.copyWith(color: OnbColors.white, fontWeight: FontWeight.w700),
                     ),
                   ),
-                  child: Text(OnbStrings.allowAll(lang), style: OnbType.label.copyWith(color: OnbColors.ice)),
                 ),
             ],
           ),
         ),
+        const SizedBox(height: 10),
         for (final spec in _kPermissionSpecs) ...[
           Padding(
-            padding: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.only(bottom: 9),
             child: _StatusToggleCard(
               icon: spec.icon,
               title: lang == 'en' ? spec.titleEn : spec.titleHi,
               subtitle: lang == 'en' ? spec.descEn : spec.descHi,
               granted: _isGranted(spec.statusKey),
+              accentColor: palette.accent,
+              accentSoft: palette.accentSoft,
               requiredBadge: spec.requiredPerm ? OnbStrings.requiredTag(lang) : null,
               actionLabel: _isGranted(spec.statusKey) ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
               onTap: () => _requestOne(spec.group),
             ),
           ),
         ],
-        const SizedBox(height: 8),
-        _PrimaryWizardButton(
+        const SizedBox(height: 10),
+        GlowingGlassButton(
           label: OnbStrings.nextStep(lang),
           enabled: micOk,
+          accentColor: palette.accent,
+          deepColor: palette.accentDeep,
           icon: Icons.arrow_forward_rounded,
           onTap: _handleNext,
         ),
@@ -769,7 +729,7 @@ class _PermissionsStepState extends State<PermissionsStep> with WidgetsBindingOb
   }
 }
 
-/// STEP 3: Special Background & System Control toggles + Android 13+ Restricted Settings guide.
+/// STEP 3: Background & System Control toggles + Restricted Settings guide (Amber Gold theme).
 class BackgroundAccessStep extends StatefulWidget {
   const BackgroundAccessStep({
     super.key,
@@ -864,20 +824,25 @@ class _BackgroundAccessStepState extends State<BackgroundAccessStep>
     final accessOk = _flag('accessibility');
     final assistantOk = _flag('default_assistant');
     final canFinish = batteryOk || !hasBattery;
+    const palette = OnbPalettes.access;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
+        FrostedGlassContainer(
+          borderRadius: 20,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          accentColor: palette.accent,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(OnbStrings.accessTitle(lang), style: OnbType.cardTitle),
-              Text(OnbStrings.accessSub(lang), style: OnbType.label.copyWith(fontSize: 12)),
+              const SizedBox(height: 2),
+              Text(OnbStrings.accessSub(lang), style: OnbType.label.copyWith(fontSize: 12.2, color: OnbColors.soft)),
             ],
           ),
         ),
+        const SizedBox(height: 10),
         if (hasBattery) ...[
           _StatusToggleCard(
             icon: Icons.battery_charging_full_rounded,
@@ -886,11 +851,13 @@ class _BackgroundAccessStepState extends State<BackgroundAccessStep>
                 ? 'Keeps Siya alive for wake-word & reminders'
                 : 'Android background mein Siya ko band nahi karega',
             granted: batteryOk,
+            accentColor: palette.accent,
+            accentSoft: palette.accentSoft,
             requiredBadge: OnbStrings.requiredTag(lang),
             actionLabel: batteryOk ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
             onTap: widget.bridge.requestBatteryExemption,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 9),
         ],
         _StatusToggleCard(
           icon: Icons.layers_rounded,
@@ -899,10 +866,12 @@ class _BackgroundAccessStepState extends State<BackgroundAccessStep>
               ? 'Floating voice orb & smart confirmation popups'
               : 'Floating orb aur instant popups ke liye',
           granted: overlayOk,
+          accentColor: palette.accent,
+          accentSoft: palette.accentSoft,
           actionLabel: overlayOk ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
           onTap: widget.bridge.openOverlaySettings,
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 9),
         _StatusToggleCard(
           icon: Icons.notifications_active_rounded,
           title: lang == 'en' ? 'Notification Access' : 'Notification Access',
@@ -910,10 +879,12 @@ class _BackgroundAccessStepState extends State<BackgroundAccessStep>
               ? 'Read messages and announce calls hands-free'
               : 'Messages sunane aur smart alerts ke liye',
           granted: notifAccessOk,
+          accentColor: palette.accent,
+          accentSoft: palette.accentSoft,
           actionLabel: notifAccessOk ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
           onTap: widget.bridge.openNotificationAccess,
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 9),
         _StatusToggleCard(
           icon: Icons.accessibility_new_rounded,
           title: lang == 'en' ? 'Accessibility Control' : 'Accessibility Service',
@@ -921,23 +892,36 @@ class _BackgroundAccessStepState extends State<BackgroundAccessStep>
               ? 'Tap, scroll, and control apps when you ask'
               : 'Bolne par screen dekhne aur click/scroll karne ke liye',
           granted: accessOk,
+          accentColor: palette.accent,
+          accentSoft: palette.accentSoft,
           actionLabel: accessOk ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
           onTap: widget.bridge.openAccessibility,
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         if (!accessOk)
           Align(
             alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: _toggleRestrictedGuide,
-              icon: Icon(
-                _restrictedExpanded ? Icons.expand_less_rounded : Icons.help_outline_rounded,
-                size: 17,
-                color: OnbColors.gold,
-              ),
-              label: Text(
-                OnbStrings.restrictedTitle(lang),
-                style: OnbType.label.copyWith(color: OnbColors.gold, fontSize: 13),
+            child: GestureDetector(
+              onTap: _toggleRestrictedGuide,
+              child: FrostedGlassContainer(
+                borderRadius: 16,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                accentColor: palette.accent,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _restrictedExpanded ? Icons.expand_less_rounded : Icons.help_outline_rounded,
+                      size: 17,
+                      color: palette.accentSoft,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      OnbStrings.restrictedTitle(lang),
+                      style: OnbType.label.copyWith(color: palette.accentSoft, fontSize: 13),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -948,8 +932,11 @@ class _BackgroundAccessStepState extends State<BackgroundAccessStep>
               : CrossFadeState.showFirst,
           firstChild: const SizedBox.shrink(),
           secondChild: Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: _GlassCard(
+            padding: const EdgeInsets.only(top: 8, bottom: 10),
+            child: FrostedGlassContainer(
+              borderRadius: 20,
+              padding: const EdgeInsets.all(15),
+              accentColor: palette.accent,
               highlighted: true,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -957,31 +944,36 @@ class _BackgroundAccessStepState extends State<BackgroundAccessStep>
                   _NumberedGuideRow(
                     numText: '1',
                     text: lang == 'en' ? 'Tap "Open App info" below' : 'Neeche "App info kholo" par tap karo',
+                    accentColor: palette.accentSoft,
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 7),
                   _NumberedGuideRow(
                     numText: '2',
                     text: lang == 'en'
                         ? 'Tap the 3 dots (⋮) in the top right corner'
                         : 'Upar right corner mein 3 dots (⋮) dabao',
+                    accentColor: palette.accentSoft,
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 7),
                   _NumberedGuideRow(
                     numText: '3',
                     text: lang == 'en'
                         ? 'Select "Allow restricted settings"'
                         : '"Allow restricted settings" par tap karo',
+                    accentColor: palette.accentSoft,
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 7),
                   _NumberedGuideRow(
                     numText: '4',
                     text: lang == 'en'
                         ? 'Return here & turn on Siya Accessibility'
                         : 'Wapas aakar Siya Accessibility ON kar do',
+                    accentColor: palette.accentSoft,
                   ),
-                  const SizedBox(height: 10),
-                  _SecondaryWizardButton(
+                  const SizedBox(height: 12),
+                  _SecondaryGlassButton(
                     label: OnbStrings.openAppInfo(lang),
+                    accentColor: palette.accentSoft,
                     icon: Icons.settings_applications_rounded,
                     onTap: widget.bridge.openAppInfo,
                   ),
@@ -990,7 +982,7 @@ class _BackgroundAccessStepState extends State<BackgroundAccessStep>
             ),
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 9),
         _StatusToggleCard(
           icon: Icons.assistant_rounded,
           title: lang == 'en' ? 'Default Digital Assistant' : 'Default Assistant',
@@ -998,13 +990,17 @@ class _BackgroundAccessStepState extends State<BackgroundAccessStep>
               ? 'Launch Siya cleanly from side-button or swipe gesture'
               : 'Power/Home hold se turant Siya kholne ke liye',
           granted: assistantOk,
+          accentColor: palette.accent,
+          accentSoft: palette.accentSoft,
           actionLabel: assistantOk ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
           onTap: widget.bridge.setDefaultAssistant,
         ),
         const SizedBox(height: 16),
-        _PrimaryWizardButton(
+        GlowingGlassButton(
           label: OnbStrings.finishSetup(lang),
           enabled: canFinish,
+          accentColor: palette.accent,
+          deepColor: palette.accentDeep,
           icon: Icons.check_rounded,
           onTap: _handleDone,
         ),
@@ -1019,6 +1015,8 @@ class _StatusToggleCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.granted,
+    required this.accentColor,
+    required this.accentSoft,
     required this.actionLabel,
     required this.onTap,
     this.requiredBadge,
@@ -1028,6 +1026,8 @@ class _StatusToggleCard extends StatelessWidget {
   final String title;
   final String subtitle;
   final bool granted;
+  final Color accentColor;
+  final Color accentSoft;
   final String actionLabel;
   final VoidCallback onTap;
   final String? requiredBadge;
@@ -1036,25 +1036,28 @@ class _StatusToggleCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
-      child: _GlassCard(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: FrostedGlassContainer(
+        borderRadius: 20,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        accentColor: accentColor,
         highlighted: granted,
         child: Row(
           children: [
             Container(
-              width: 38,
-              height: 38,
+              width: 40,
+              height: 40,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: granted ? OnbColors.primary.withOpacity(0.28) : OnbColors.subtleFill,
+                color: granted ? accentColor.withOpacity(0.28) : Colors.white.withOpacity(0.08),
                 border: Border.all(
-                  color: granted ? OnbColors.ice.withOpacity(0.7) : OnbColors.border,
+                  color: granted ? accentSoft.withOpacity(0.75) : Colors.white.withOpacity(0.22),
+                  width: 1.1,
                 ),
               ),
               child: Icon(
                 granted ? Icons.check_rounded : icon,
-                color: granted ? OnbColors.ice : OnbColors.soft,
-                size: 19,
+                color: granted ? accentSoft : OnbColors.white,
+                size: 20,
               ),
             ),
             const SizedBox(width: 12),
@@ -1069,17 +1072,17 @@ class _StatusToggleCard extends StatelessWidget {
                           title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: OnbType.cardTitle.copyWith(fontSize: 15),
+                          style: OnbType.cardTitle.copyWith(fontSize: 15.5),
                         ),
                       ),
                       if (requiredBadge != null && !granted) ...[
                         const SizedBox(width: 6),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(8),
-                            color: OnbColors.pending.withOpacity(0.18),
-                            border: Border.all(color: OnbColors.pending.withOpacity(0.55)),
+                            color: OnbColors.pending.withOpacity(0.20),
+                            border: Border.all(color: OnbColors.pending.withOpacity(0.65)),
                           ),
                           child: Text(
                             requiredBadge!,
@@ -1098,26 +1101,26 @@ class _StatusToggleCard extends StatelessWidget {
                     subtitle,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: OnbType.label.copyWith(fontSize: 12.2, color: OnbColors.muted),
+                    style: OnbType.label.copyWith(fontSize: 12.5, color: OnbColors.muted),
                   ),
                 ],
               ),
             ),
             const SizedBox(width: 10),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(14),
-                color: granted ? OnbColors.ice.withOpacity(0.16) : OnbColors.primary.withOpacity(0.20),
+                color: granted ? accentColor.withOpacity(0.22) : Colors.white.withOpacity(0.10),
                 border: Border.all(
-                  color: granted ? OnbColors.ice.withOpacity(0.5) : OnbColors.primary.withOpacity(0.55),
+                  color: granted ? accentSoft.withOpacity(0.6) : Colors.white.withOpacity(0.26),
                 ),
               ),
               child: Text(
                 actionLabel,
                 style: OnbType.label.copyWith(
                   fontSize: 12,
-                  color: granted ? OnbColors.ice : OnbColors.white,
+                  color: granted ? accentSoft : OnbColors.white,
                   fontWeight: FontWeight.w700,
                 ),
               ),

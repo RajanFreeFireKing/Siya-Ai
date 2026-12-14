@@ -10,7 +10,7 @@ import 'setup_wizard_steps.dart';
 import 'voice_orb_backdrop.dart';
 
 /// Full-screen coordinator hosting the continuous Cosmic Voice Orb backdrop,
-/// the 30s Intro Film, and the 3-step voice-guided Setup Wizard.
+/// the 30s Intro Film, and the 3-step Glassmorphism Setup Wizard.
 class OnboardingCoordinator extends StatefulWidget {
   const OnboardingCoordinator({
     super.key,
@@ -37,7 +37,7 @@ class OnboardingCoordinator extends StatefulWidget {
 
 class _OnboardingCoordinatorState extends State<OnboardingCoordinator> {
   late bool _inFilm;
-  late int _step; // 0: Gemini Key, 1: Permissions, 2: Background Access
+  late int _step;
   late String _lang;
   bool _muted = false;
   bool _orbSpeaking = false;
@@ -91,7 +91,7 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator> {
     if (ev == 'cue_start' && cueId != null) {
       final dur = (event['durationMs'] as num?)?.toInt() ?? 0;
       _speakSafetyTimer?.cancel();
-      final effectiveDur = dur > 0 ? dur : (_activeCue.durationMs(_lang));
+      final effectiveDur = dur > 0 ? dur : _activeCue.durationMs(_lang);
       setState(() {
         _orbSpeaking = true;
         if (cueId == _activeCue.id && dur > 0) {
@@ -143,7 +143,7 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator> {
     }
   }
 
-  void _enterWizardFromFilm({required bool skipped}) {
+  void _enterWizardFromFilm() {
     if (widget.replayIntroOnly) {
       widget.bridge.stopAllOnboardingAudio();
       widget.onCompleted(false);
@@ -153,8 +153,7 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator> {
       _inFilm = false;
       _step = _firstStep;
     });
-    // Wait slightly so intro_yes.m4a chime finishes cleanly when not skipped
-    Future<void>.delayed(Duration(milliseconds: skipped ? 220 : 1200), () {
+    Future<void>.delayed(const Duration(milliseconds: 1150), () {
       if (mounted && !_inFilm) {
         _playCue(_initialCueForStep(_step));
       }
@@ -175,6 +174,8 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = OnbPalettes.forStage(_stage);
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -187,24 +188,25 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator> {
         }
       },
       child: Scaffold(
-        backgroundColor: OnbColors.bg,
+        backgroundColor: palette.skyTop,
         resizeToAvoidBottomInset: true,
         body: Stack(
           fit: StackFit.expand,
           children: [
-            // Persistent Cosmic Orb Backdrop across Intro Film & Wizard Steps
+            // Smooth Cosmic Voice Orb Backdrop with distinct color stage per screen
             VoiceOrbBackdrop(
               stage: _stage,
               speaking: _orbSpeaking,
               bright: !_inFilm,
               orbVisibility: _inFilm ? 0.0 : 1.0,
-              centerYFactor: _inFilm ? 0.40 : 0.23,
+              orbScale: _inFilm ? 1.0 : 0.56,
+              centerYFactor: _inFilm ? 0.36 : 0.145,
             ),
 
             // Crossfade between Intro Film & 3-Step Setup Wizard
             AnimatedSwitcher(
-              duration: const Duration(milliseconds: 1100),
-              reverseDuration: const Duration(milliseconds: 650),
+              duration: const Duration(milliseconds: 1050),
+              reverseDuration: const Duration(milliseconds: 600),
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeInCubic,
               child: _inFilm
@@ -215,10 +217,9 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator> {
                       muted: _muted,
                       onLangChanged: _changeLang,
                       onMuteToggled: _toggleMute,
-                      onFinished: () => _enterWizardFromFilm(skipped: false),
-                      onSkipped: () => _enterWizardFromFilm(skipped: true),
+                      onFinished: _enterWizardFromFilm,
                     )
-                  : _buildWizardScaffold(context),
+                  : _buildWizardScaffold(context, palette),
             ),
           ],
         ),
@@ -226,86 +227,107 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator> {
     );
   }
 
-  Widget _buildWizardScaffold(BuildContext context) {
+  Widget _buildWizardScaffold(BuildContext context, StagePalette palette) {
     final media = MediaQuery.of(context);
     final totalSteps = widget.initialHasKey ? 2 : 3;
     final displayStep = widget.initialHasKey ? _step : (_step + 1);
+    final orbSpacerH = (media.size.height * 0.125).clamp(72.0, 118.0);
 
     return KeyedSubtree(
       key: const ValueKey('setup_wizard'),
       child: SafeArea(
         child: Column(
           children: [
-            // Top bar: Back (if step > first) + Stepper Dots + Language + Mute
+            // Top Glass Pill Bar: Back + Stepper Dots + Language + Mute
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
               child: Row(
                 children: [
                   if (_step > _firstStep)
-                    IconButton(
-                      onPressed: () => _goToStep(_step - 1),
-                      icon: const Icon(Icons.arrow_back_ios_new_rounded, color: OnbColors.soft, size: 19),
+                    GlassIconPillButton(
+                      icon: Icons.arrow_back_ios_new_rounded,
+                      accentColor: palette.accent,
+                      onTap: () => _goToStep(_step - 1),
                     )
                   else
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 44),
                   const Spacer(),
                   _StepperIndicator(
                     currentStep: displayStep,
                     totalSteps: totalSteps,
+                    accentColor: palette.accent,
+                    accentSoft: palette.accentSoft,
                   ),
                   const Spacer(),
-                  _CompactLangSwitch(lang: _lang, onChanged: _changeLang),
-                  const SizedBox(width: 6),
-                  IconButton(
-                    onPressed: _toggleMute,
-                    icon: Icon(
-                      _muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                      color: _muted ? OnbColors.muted : OnbColors.soft,
-                      size: 21,
-                    ),
+                  GlassLanguagePill(
+                    lang: _lang,
+                    accentColor: palette.accent,
+                    onChanged: _changeLang,
+                  ),
+                  const SizedBox(width: 8),
+                  GlassIconPillButton(
+                    icon: _muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                    iconColor: _muted ? OnbColors.muted : OnbColors.white,
+                    accentColor: palette.accent,
+                    onTap: _toggleMute,
                   ),
                 ],
               ),
             ),
 
-            // Upper Orb Zone + Word-by-Word HUD Voice Caption
+            // Open showcase headroom so the glowing Voice Orb gleams cleanly above caption text
+            SizedBox(height: orbSpacerH),
+
+            // Frosted Glass HUD Caption Box with Step Tag & Word-by-Word Reveal
             Padding(
-              padding: const EdgeInsets.fromLTRB(22, 6, 22, 12),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    OnbStrings.stepTag(displayStep, totalSteps, _lang),
-                    style: OnbType.label.copyWith(
-                      fontSize: 11.5,
-                      letterSpacing: 1.6,
-                      color: OnbColors.ice.withOpacity(0.85),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: media.size.height * 0.13),
-                    child: Center(
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 280),
-                        child: HudAnimatedText(
-                          key: ValueKey('cue_${_activeCue.id}_${_lang}_$_cueNonce'),
-                          text: _activeCue.text(_lang),
-                          durationMs: _activeCueDurMs,
-                          style: OnbType.hudStatement,
-                          textAlign: TextAlign.center,
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+              child: FrostedGlassContainer(
+                borderRadius: 22,
+                padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
+                accentColor: palette.accent,
+                highlighted: _orbSpeaking,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        color: palette.accent.withOpacity(0.20),
+                        border: Border.all(color: palette.accentSoft.withOpacity(0.42)),
+                      ),
+                      child: Text(
+                        OnbStrings.stepTag(displayStep, totalSteps, _lang),
+                        style: OnbType.label.copyWith(
+                          fontSize: 11,
+                          letterSpacing: 1.6,
+                          color: palette.accentSoft,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 8),
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 280),
+                      child: HudAnimatedText(
+                        key: ValueKey('cue_${_activeCue.id}_${_lang}_$_cueNonce'),
+                        text: _activeCue.text(_lang),
+                        durationMs: _activeCueDurMs,
+                        style: OnbType.hudStatement,
+                        accentColor: palette.accentSoft,
+                        deepAccentColor: palette.accentDeep,
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
 
             // Scrollable Wizard Step Body
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(18, 4, 18, 28),
+                padding: const EdgeInsets.fromLTRB(18, 2, 18, 28),
                 physics: const BouncingScrollPhysics(),
                 child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 360),
@@ -349,81 +371,66 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator> {
 }
 
 class _StepperIndicator extends StatelessWidget {
-  const _StepperIndicator({required this.currentStep, required this.totalSteps});
+  const _StepperIndicator({
+    required this.currentStep,
+    required this.totalSteps,
+    required this.accentColor,
+    required this.accentSoft,
+  });
 
   final int currentStep;
   final int totalSteps;
+  final Color accentColor;
+  final Color accentSoft;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (var i = 1; i <= totalSteps; i++) ...[
-          if (i > 1)
+    return FrostedGlassContainer(
+      borderRadius: 18,
+      blurSigma: 18,
+      accentColor: accentColor,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 1; i <= totalSteps; i++) ...[
+            if (i > 1)
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 260),
+                width: 20,
+                height: 2,
+                margin: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(2),
+                  color: i <= currentStep ? accentSoft : Colors.white.withOpacity(0.22),
+                ),
+              ),
             AnimatedContainer(
               duration: const Duration(milliseconds: 260),
-              width: 24,
-              height: 2,
-              margin: const EdgeInsets.symmetric(horizontal: 4),
+              width: i == currentStep ? 11 : 8,
+              height: i == currentStep ? 11 : 8,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(2),
-                color: i <= currentStep ? OnbColors.ice : OnbColors.border,
+                shape: BoxShape.circle,
+                color: i == currentStep
+                    ? accentSoft
+                    : (i < currentStep ? accentColor : Colors.white.withOpacity(0.18)),
+                border: Border.all(
+                  color: i <= currentStep ? accentSoft : Colors.white.withOpacity(0.35),
+                  width: 1.2,
+                ),
+                boxShadow: i == currentStep
+                    ? [BoxShadow(color: accentColor.withOpacity(0.75), blurRadius: 8)]
+                    : null,
               ),
             ),
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 260),
-            width: i == currentStep ? 12 : 9,
-            height: i == currentStep ? 12 : 9,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: i == currentStep
-                  ? OnbColors.ice
-                  : (i < currentStep ? OnbColors.primary : OnbColors.subtleFill),
-              border: Border.all(
-                color: i <= currentStep ? OnbColors.ice : OnbColors.border,
-                width: 1.2,
-              ),
-              boxShadow: i == currentStep
-                  ? [BoxShadow(color: OnbColors.ice.withOpacity(0.65), blurRadius: 8)]
-                  : null,
-            ),
-          ),
+          ],
         ],
-      ],
-    );
-  }
-}
-
-class _CompactLangSwitch extends StatelessWidget {
-  const _CompactLangSwitch({required this.lang, required this.onChanged});
-  final String lang;
-  final ValueChanged<String> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final isEn = lang == 'en';
-    return GestureDetector(
-      onTap: () => onChanged(isEn ? 'hi' : 'en'),
-      child: Container(
-        height: 32,
-        padding: const EdgeInsets.symmetric(horizontal: 11),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          color: OnbColors.subtleFill,
-          border: Border.all(color: OnbColors.border),
-        ),
-        child: Text(
-          isEn ? 'EN' : 'HI',
-          style: OnbType.label.copyWith(fontSize: 12, color: OnbColors.ice, fontWeight: FontWeight.w700),
-        ),
       ),
     );
   }
 }
 
-/// Floating cosmic HUD greeting overlay displayed on HomeScreen upon first onboarding completion.
+/// Velvet Dusk & Rose-Gold Frosted Glassmorphism Home Arrival Banner.
 class HomeGreetingOverlay extends StatefulWidget {
   const HomeGreetingOverlay({
     super.key,
@@ -453,7 +460,7 @@ class _HomeGreetingOverlayState extends State<HomeGreetingOverlay>
       duration: const Duration(milliseconds: 460),
     )..forward();
 
-    final cue = OnbCues.homeHello;
+    const cue = OnbCues.homeHello;
     final durMs = cue.durationMs(widget.lang);
     widget.bridge.playOnboardingCue(cue.id, widget.lang);
 
@@ -477,7 +484,8 @@ class _HomeGreetingOverlayState extends State<HomeGreetingOverlay>
   @override
   Widget build(BuildContext context) {
     final safeTop = MediaQuery.of(context).padding.top;
-    final cue = OnbCues.homeHello;
+    const cue = OnbCues.homeHello;
+    const palette = OnbPalettes.home;
 
     return Positioned(
       top: safeTop + 14,
@@ -493,60 +501,62 @@ class _HomeGreetingOverlayState extends State<HomeGreetingOverlay>
           child: GestureDetector(
             onTap: _dismiss,
             child: Container(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(22),
-                gradient: const LinearGradient(
+                borderRadius: BorderRadius.circular(24),
+                gradient: LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
-                  colors: [Color(0xEB081020), Color(0xEB101B36)],
+                  colors: [
+                    palette.skyTop.withOpacity(0.92),
+                    palette.skyBot.withOpacity(0.94),
+                  ],
                 ),
-                border: Border.all(color: OnbColors.ice.withOpacity(0.45), width: 1.2),
-                boxShadow: [
-                  BoxShadow(
-                    color: OnbColors.primary.withOpacity(0.28),
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 10,
-                        height: 10,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: OnbColors.ice,
-                          boxShadow: [
-                            BoxShadow(color: OnbColors.ice.withOpacity(0.8), blurRadius: 8),
-                          ],
+              child: FrostedGlassContainer(
+                borderRadius: 24,
+                padding: const EdgeInsets.fromLTRB(18, 15, 18, 16),
+                accentColor: palette.accent,
+                highlighted: true,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: palette.accentSoft,
+                            boxShadow: [
+                              BoxShadow(color: palette.accent.withOpacity(0.85), blurRadius: 10),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        OnbStrings.brandTitle,
-                        style: OnbType.label.copyWith(
-                          color: OnbColors.ice,
-                          letterSpacing: 2.2,
-                          fontWeight: FontWeight.w700,
+                        const SizedBox(width: 9),
+                        Text(
+                          OnbStrings.brandTitle,
+                          style: OnbType.label.copyWith(
+                            color: palette.accentSoft,
+                            letterSpacing: 2.6,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                      ),
-                      const Spacer(),
-                      const Icon(Icons.close_rounded, color: OnbColors.muted, size: 17),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  HudAnimatedText(
-                    text: cue.text(widget.lang),
-                    durationMs: cue.durationMs(widget.lang),
-                    style: OnbType.hudStatement.copyWith(fontSize: 19),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
+                        const Spacer(),
+                        const Icon(Icons.close_rounded, color: OnbColors.soft, size: 18),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    HudAnimatedText(
+                      text: cue.text(widget.lang),
+                      durationMs: cue.durationMs(widget.lang),
+                      style: OnbType.hudStatement.copyWith(fontSize: 19.5),
+                      accentColor: palette.accentSoft,
+                      deepAccentColor: palette.accentDeep,
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

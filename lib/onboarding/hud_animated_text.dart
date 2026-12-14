@@ -99,13 +99,16 @@ _ParsedHudLines _parseHudText(String rawText, int durationMs) {
   );
 }
 
-/// Word-by-word animated caption renderer with `520ms` opacity, slide-up, and Gaussian blur settle.
+/// Word-by-word animated caption renderer with crisp drop shadows, accent highlight gradients,
+/// and `520ms` opacity, slide-up, and Gaussian blur settle.
 class HudAnimatedText extends StatefulWidget {
   const HudAnimatedText({
     super.key,
     required this.text,
     required this.durationMs,
     this.style,
+    this.accentColor = OnbColors.ice,
+    this.deepAccentColor = OnbColors.primary,
     this.textAlign = TextAlign.center,
     this.revealImmediately = false,
   });
@@ -113,6 +116,8 @@ class HudAnimatedText extends StatefulWidget {
   final String text;
   final int durationMs;
   final TextStyle? style;
+  final Color accentColor;
+  final Color deepAccentColor;
   final TextAlign textAlign;
   final bool revealImmediately;
 
@@ -180,11 +185,13 @@ class _HudAnimatedTextState extends State<HudAnimatedText>
 
   @override
   Widget build(BuildContext context) {
-    final baseStyle = widget.style ?? OnbType.hudStatement;
-    final fontSize = baseStyle.fontSize ?? 23.0;
+    final baseStyle = (widget.style ?? OnbType.hudStatement).copyWith(
+      shadows: OnbType.softTextShadow,
+    );
+    final fontSize = baseStyle.fontSize ?? 21.0;
     final slideDist = fontSize * 0.25;
     final wordGap = fontSize * 0.24;
-    final runGap = fontSize * 0.14;
+    final runGap = fontSize * 0.16;
     final wrapAlign = switch (widget.textAlign) {
       TextAlign.left || TextAlign.start => WrapAlignment.start,
       TextAlign.right || TextAlign.end => WrapAlignment.end,
@@ -196,9 +203,15 @@ class _HudAnimatedTextState extends State<HudAnimatedText>
       _ => CrossAxisAlignment.center,
     };
 
-    const emphasisGrad = LinearGradient(
-      colors: [OnbColors.white, OnbColors.ice, OnbColors.primary],
-      stops: [0.0, 0.55, 1.0],
+    final emphasisGrad = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [
+        OnbColors.white,
+        widget.accentColor,
+        Color.lerp(widget.accentColor, widget.deepAccentColor, 0.55)!,
+      ],
+      stops: const [0.0, 0.55, 1.0],
     );
 
     return Column(
@@ -217,29 +230,46 @@ class _HudAnimatedTextState extends State<HudAnimatedText>
               final dy = slideDist * (1.0 - f);
               final sigma = (1.0 - f) * 4.0;
 
-              TextStyle wordStyle = baseStyle;
+              Widget wordWidget;
               if (token.isEmphasis) {
-                wordStyle = baseStyle.copyWith(
-                  color: null,
-                  fontWeight: FontWeight.w700,
-                  shadows: [
-                    Shadow(
-                      color: OnbColors.ice.withOpacity(0.55),
-                      blurRadius: 12,
+                final emStyle = baseStyle.copyWith(fontWeight: FontWeight.w700);
+                // Render outer accent halo + dark legibility shadow cleanly underneath ShaderMask
+                wordWidget = Stack(
+                  children: [
+                    Text(
+                      token.word,
+                      style: emStyle.copyWith(
+                        color: Colors.transparent,
+                        shadows: [
+                          Shadow(
+                            color: Colors.black.withOpacity(0.75),
+                            blurRadius: 8,
+                            offset: const Offset(0, 1.5),
+                          ),
+                          Shadow(
+                            color: widget.accentColor.withOpacity(0.65),
+                            blurRadius: 16,
+                          ),
+                        ],
+                      ),
+                    ),
+                    ShaderMask(
+                      blendMode: BlendMode.srcIn,
+                      shaderCallback: (bounds) => emphasisGrad.createShader(
+                        Rect.fromLTWH(
+                          0,
+                          0,
+                          math.max(1.0, bounds.width),
+                          math.max(1.0, bounds.height),
+                        ),
+                      ),
+                      child: Text(token.word, style: emStyle.copyWith(color: Colors.white, shadows: const [])),
                     ),
                   ],
                 );
+              } else {
+                wordWidget = Text(token.word, style: baseStyle);
               }
-
-              Widget wordWidget = token.isEmphasis
-                  ? ShaderMask(
-                      blendMode: BlendMode.srcIn,
-                      shaderCallback: (bounds) => emphasisGrad.createShader(
-                        Rect.fromLTWH(0, 0, math.max(1.0, bounds.width), math.max(1.0, bounds.height)),
-                      ),
-                      child: Text(token.word, style: wordStyle.copyWith(color: Colors.white)),
-                    )
-                  : Text(token.word, style: wordStyle);
 
               if (sigma > 0.08) {
                 wordWidget = ImageFiltered(
