@@ -869,7 +869,7 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                 }
             }
-        }.apply()
+        }.commit()
     }
 
     private fun applyCallDetect() {

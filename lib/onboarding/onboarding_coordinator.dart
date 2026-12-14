@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../bridge/siya_bridge.dart';
 import 'hud_animated_text.dart';
@@ -9,17 +11,20 @@ import 'onboarding_theme.dart';
 import 'setup_wizard_steps.dart';
 import 'voice_orb_backdrop.dart';
 
-/// Full-screen coordinator hosting the continuous Cosmic Voice Orb backdrop,
-/// the 30s Intro Film, and the 3-step Glassmorphism Setup Wizard.
+/// Top-level onboarding orchestrator managing:
+///   0) Celestial Intro Film (`intro_film_*.m4a` synced via `MediaPlayer.currentPositionMs`)
+///   1) Step 1 - Gemini API Key (persistent Save, NO Skip, NO Paste)
+///   2) Step 2 - Permissions (`perm_say` -> `perm_trust` -> `perm_done`)
+///   3) Step 3 - Background & Device Access (`access_say` -> `access_trust` -> `access_done`)
 class OnboardingCoordinator extends StatefulWidget {
   const OnboardingCoordinator({
     super.key,
     required this.bridge,
-    required this.startAtFilm,
-    required this.replayIntroOnly,
-    required this.initialLang,
-    required this.initialHasKey,
-    required this.initialApiKey,
+    this.startAtFilm = true,
+    this.replayIntroOnly = false,
+    this.initialLang = 'hi',
+    this.initialHasKey = false,
+    this.initialApiKey = '',
     required this.onCompleted,
   });
 
@@ -29,340 +34,427 @@ class OnboardingCoordinator extends StatefulWidget {
   final String initialLang;
   final bool initialHasKey;
   final String initialApiKey;
-  final ValueChanged<bool> onCompleted;
+  final void Function(bool completedWizard) onCompleted;
 
   @override
   State<OnboardingCoordinator> createState() => _OnboardingCoordinatorState();
 }
 
-class _OnboardingCoordinatorState extends State<OnboardingCoordinator> {
+class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
+    with SingleTickerProviderStateMixin {
   late bool _inFilm;
-  late int _step;
   late String _lang;
+  late String _savedApiKey;
+  int _wizardStep = 0; // 0: Key, 1: Permissions, 2: Access
   bool _muted = false;
-  bool _orbSpeaking = false;
+  bool _exitingWizard = false;
+  bool _alreadyStoppedForExit = false;
 
-  late OnbCueSpec _activeCue;
-  int _activeCueDurMs = OnbCues.keySay.hiDurationMs;
-  int _cueNonce = 0;
-
+  // Audio-to-text lockstep state for Wizard HUD cues
+  final Stopwatch _watch = Stopwatch();
+  late final Ticker _hudTicker;
   StreamSubscription<Map<String, dynamic>>? _audioSub;
-  Timer? _speakSafetyTimer;
 
-  int get _firstStep => widget.initialHasKey ? 1 : 0;
+  OnbCueSpec _activeCue = OnbCues.keySay;
+  String? _waitingCueId;
+  bool _cueStarted = false;
+  bool _cueSpeaking = false;
+  int _cuePosMs = 0;
+  int _cueDurMs = OnbCues.keySay.hiDurationMs;
+  int _cueAnchorWatchMs = 0;
+  int _cueIssueWatchMs = 0;
+  Completer<bool>? _cueCompleter;
+  Timer? _introSettleTimer;
 
   @override
   void initState() {
     super.initState();
-    _lang = widget.initialLang == 'en' ? 'en' : 'hi';
     _inFilm = widget.startAtFilm;
-    _step = _firstStep;
-    _activeCue = _initialCueForStep(_step);
-    _activeCueDurMs = _activeCue.durationMs(_lang);
+    _lang = widget.initialLang == 'en' ? 'en' : 'hi';
+    _savedApiKey = widget.initialApiKey;
+    _watch.start();
 
-    _audioSub = widget.bridge.onboardingAudioEvents.stream.listen(_onAudioEvent);
+    _audioSub = widget.bridge.onboardingAudioEvents.stream.listen(
+      _onAudioEvent,
+    );
+
+    _hudTicker = createTicker((Duration _) {
+      if (!mounted || _inFilm || !_cueSpeaking) return;
+      final now = _watch.elapsedMilliseconds;
+      if (_cueStarted) {
+        final delta = (now - _cueAnchorWatchMs).clamp(0, 85);
+        setState(() {
+          _cuePosMs = (_cuePosMs + delta > _cueDurMs ? _cueDurMs : _cuePosMs + delta);
+          if (delta > 0) _cueAnchorWatchMs = now;
+        });
+      } else {
+        // Fallback if cue_start never arrived within 1200ms (e.g., muted broken ROM)
+        final waitMs = now - _cueIssueWatchMs;
+        if (waitMs > 1200) {
+          final fp = (waitMs - 1200).clamp(0, _cueDurMs);
+          setState(() => _cuePosMs = fp);
+        }
+      }
+    })
+      ..start();
 
     if (!_inFilm) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _playCue(_activeCue);
+      Future<void>.microtask(() {
+        if (mounted) _playCue(OnbCues.keySay, force: true);
       });
     }
   }
 
-  OnbCueSpec _initialCueForStep(int step) => switch (step) {
-        0 => OnbCues.keySay,
-        1 => OnbCues.permSay,
-        _ => OnbCues.accessSay,
-      };
+  void _onAudioEvent(Map<String, dynamic> ev) {
+    if (!mounted) return;
+    final event = ev['event'] as String?;
+    final cid = ev['cueId'] as String?;
+    if (cid == null || cid != _waitingCueId) return;
 
-  OrbStage get _stage {
-    if (_inFilm) return OrbStage.film;
-    return switch (_step) {
-      0 => OrbStage.key,
-      1 => OrbStage.permissions,
-      _ => OrbStage.access,
+    switch (event) {
+      case 'cue_start':
+        final dur = (ev['durationMs'] as num?)?.toInt();
+        setState(() {
+          _cueStarted = true;
+          _cueSpeaking = true;
+          _cuePosMs = 0;
+          if (dur != null && dur > 0) _cueDurMs = dur;
+          _cueAnchorWatchMs = _watch.elapsedMilliseconds;
+        });
+        break;
+      case 'cue_pos':
+        final p = (ev['positionMs'] as num?)?.toInt() ?? _cuePosMs;
+        final dur = (ev['durationMs'] as num?)?.toInt();
+        setState(() {
+          _cueStarted = true;
+          _cueSpeaking = true;
+          _cuePosMs = p;
+          if (dur != null && dur > 0) _cueDurMs = dur;
+          _cueAnchorWatchMs = _watch.elapsedMilliseconds;
+        });
+        break;
+      case 'cue_done':
+        final completed = ev['completed'] == true;
+        setState(() {
+          _cueSpeaking = false;
+          if (completed) _cuePosMs = _cueDurMs;
+        });
+        final c = _cueCompleter;
+        if (c != null && !c.isCompleted) {
+          _cueCompleter = null;
+          c.complete(completed);
+        }
+        break;
+      case 'cue_error':
+        setState(() {
+          _cueSpeaking = false;
+          _cuePosMs = _cueDurMs;
+        });
+        final c = _cueCompleter;
+        if (c != null && !c.isCompleted) {
+          _cueCompleter = null;
+          c.complete(false);
+        }
+        break;
+    }
+  }
+
+  OnbStage get _stage {
+    if (_inFilm) return OnbStage.film;
+    return switch (_wizardStep) {
+      0 => OnbStage.key,
+      1 => OnbStage.permissions,
+      _ => OnbStage.access,
     };
   }
 
-  void _onAudioEvent(Map<String, dynamic> event) {
-    if (!mounted) return;
-    final ev = event['event'] as String?;
-    final cueId = event['cueId'] as String?;
-    if (ev == 'cue_start' && cueId != null) {
-      final dur = (event['durationMs'] as num?)?.toInt() ?? 0;
-      _speakSafetyTimer?.cancel();
-      final effectiveDur = dur > 0 ? dur : _activeCue.durationMs(_lang);
-      setState(() {
-        _orbSpeaking = true;
-        if (cueId == _activeCue.id && dur > 0) {
-          _activeCueDurMs = dur;
-        }
-      });
-      _speakSafetyTimer = Timer(Duration(milliseconds: effectiveDur + 450), () {
-        if (mounted) setState(() => _orbSpeaking = false);
-      });
-    } else if (ev == 'cue_done' || ev == 'cue_error') {
-      if (cueId == null || cueId == _activeCue.id) {
-        _speakSafetyTimer?.cancel();
-        setState(() => _orbSpeaking = false);
-      }
-    }
-  }
-
-  void _playCue(OnbCueSpec cue) {
-    _speakSafetyTimer?.cancel();
-    setState(() {
-      _activeCue = cue;
-      _activeCueDurMs = cue.durationMs(_lang);
-      _cueNonce++;
-      _orbSpeaking = !_muted;
-    });
-    widget.bridge.playOnboardingCue(cue.id, _lang);
-    _speakSafetyTimer = Timer(Duration(milliseconds: _activeCueDurMs + 550), () {
-      if (mounted) setState(() => _orbSpeaking = false);
-    });
-  }
-
-  void _toggleMute() {
-    final next = !_muted;
-    setState(() {
-      _muted = next;
-      if (next) _orbSpeaking = false;
-    });
-    widget.bridge.setIntroMuted(next);
-    widget.bridge.setOnboardingCueMuted(next);
-  }
-
-  void _changeLang(String newLang) {
+  void _setLang(String newLang) {
     final norm = newLang == 'en' ? 'en' : 'hi';
     if (norm == _lang) return;
     setState(() => _lang = norm);
     widget.bridge.setOnboardingLang(norm);
-    if (!_inFilm) {
-      _playCue(_activeCue);
+    widget.bridge.saveSettings(<String, dynamic>{'lang': norm});
+    if (!_inFilm && _wizardStep == 0) {
+      _playCue(_activeCue, force: true);
     }
   }
 
-  void _enterWizardFromFilm() {
+  void _toggleMute() {
+    final next = !_muted;
+    setState(() => _muted = next);
+    widget.bridge.setIntroMuted(next);
+    widget.bridge.setOnboardingCueMuted(next);
+  }
+
+  void _playCue(OnbCueSpec cue, {bool force = false}) {
+    unawaited(playCueAndWait(cue, force: force));
+  }
+
+  /// Plays [cue] natively and awaits MediaPlayer's `OnCompletionListener`.
+  Future<bool> playCueAndWait(OnbCueSpec cue, {bool force = false}) async {
+    if (!mounted || _exitingWizard) return false;
+    if (!force && _waitingCueId == cue.id && _cueSpeaking) {
+      return await (_cueCompleter?.future ?? Future<bool>.value(false));
+    }
+
+    final prev = _cueCompleter;
+    if (prev != null && !prev.isCompleted) {
+      _cueCompleter = null;
+      prev.complete(false);
+    }
+
+    final completer = Completer<bool>();
+    _cueCompleter = completer;
+
+    final dur = cue.durationFor(_lang);
+    setState(() {
+      _activeCue = cue;
+      _waitingCueId = cue.id;
+      _cueStarted = false;
+      _cueSpeaking = true;
+      _cuePosMs = 0;
+      _cueDurMs = dur;
+      _cueAnchorWatchMs = _watch.elapsedMilliseconds;
+      _cueIssueWatchMs = _watch.elapsedMilliseconds;
+    });
+
+    await widget.bridge.playOnboardingCue(cue.id, _lang);
+
+    try {
+      return await completer.future.timeout(
+        Duration(milliseconds: dur + 4000),
+        onTimeout: () {
+          if (identical(_cueCompleter, completer)) {
+            _cueCompleter = null;
+          }
+          if (mounted) {
+            setState(() {
+              _cueSpeaking = false;
+              _cuePosMs = _cueDurMs;
+            });
+          }
+          return false;
+        },
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _onFilmBeginSetup() {
     if (widget.replayIntroOnly) {
-      widget.bridge.stopAllOnboardingAudio();
+      _alreadyStoppedForExit = true;
       widget.onCompleted(false);
       return;
     }
+
     setState(() {
       _inFilm = false;
-      _step = _firstStep;
+      _wizardStep = 0;
+      _activeCue = OnbCues.keySay;
+      _cueStarted = false;
+      _cueSpeaking = false;
+      _cuePosMs = 0;
+      _cueDurMs = OnbCues.keySay.durationFor(_lang);
     });
-    Future<void>.delayed(const Duration(milliseconds: 1150), () {
-      if (mounted && !_inFilm) {
-        _playCue(_initialCueForStep(_step));
+
+    // Brief 650ms window so intro_yes chime lands cleanly before key_say begins.
+    _introSettleTimer?.cancel();
+    _introSettleTimer = Timer(const Duration(milliseconds: 650), () {
+      if (mounted && !_inFilm && _wizardStep == 0 && !_exitingWizard) {
+        _playCue(OnbCues.keySay, force: true);
       }
     });
   }
 
-  void _goToStep(int nextStep) {
-    setState(() => _step = nextStep);
-    _playCue(_initialCueForStep(nextStep));
+  Future<void> _saveKey(String key) async {
+    _savedApiKey = key;
+    await widget.bridge.saveSettings(<String, dynamic>{
+      'api_key': key,
+    });
+  }
+
+  void _advanceStep() {
+    if (!mounted || _exitingWizard) return;
+    setState(() {
+      if (_wizardStep < 2) {
+        _wizardStep += 1;
+      }
+    });
+  }
+
+  Future<void> _finishWizard() async {
+    if (_exitingWizard || !mounted) return;
+    setState(() => _exitingWizard = true);
+
+    final prev = _cueCompleter;
+    if (prev != null && !prev.isCompleted) {
+      _cueCompleter = null;
+      prev.complete(false);
+    }
+
+    _alreadyStoppedForExit = true;
+    await widget.bridge.stopAllOnboardingAudio();
+
+    // Let Step 3 BackdropFilter cards fade out cleanly before revealing Home,
+    // eliminating Android blur-layer ghosting onto HomeGreetingOverlay.
+    await Future<void>.delayed(const Duration(milliseconds: 240));
+    if (!mounted) return;
+    widget.onCompleted(true);
   }
 
   @override
   void dispose() {
-    _speakSafetyTimer?.cancel();
+    _introSettleTimer?.cancel();
     _audioSub?.cancel();
+    _hudTicker.dispose();
+    _watch.stop();
+    final prev = _cueCompleter;
+    if (prev != null && !prev.isCompleted) {
+      prev.complete(false);
+    }
+    if (!_alreadyStoppedForExit) {
+      widget.bridge.stopAllOnboardingAudio();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = OnbPalettes.forStage(_stage);
+    final media = MediaQuery.of(context);
+    final topPad = media.padding.top;
+    final botPad = media.padding.bottom;
 
     return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        if (widget.replayIntroOnly) {
-          widget.bridge.stopAllOnboardingAudio();
-          widget.onCompleted(false);
-        } else if (!_inFilm && _step > _firstStep) {
-          _goToStep(_step - 1);
-        }
-      },
-      child: Scaffold(
-        backgroundColor: palette.skyTop,
-        resizeToAvoidBottomInset: true,
-        body: Stack(
+      canPop: widget.replayIntroOnly,
+      child: Material(
+        color: palette.bgTop,
+        child: Stack(
           fit: StackFit.expand,
-          children: [
-            // Smooth Cosmic Voice Orb Backdrop with distinct color stage per screen
+          children: <Widget>[
+            // 1. Clean Grain-Free Stage-Colored Cosmic Backdrop
             VoiceOrbBackdrop(
               stage: _stage,
-              speaking: _orbSpeaking,
-              bright: !_inFilm,
-              orbVisibility: _inFilm ? 0.0 : 1.0,
-              orbScale: _inFilm ? 1.0 : 0.56,
-              centerYFactor: _inFilm ? 0.36 : 0.145,
+              speaking: _cueSpeaking,
+              amp: _cueSpeaking ? 0.55 : 0.0,
+              orbDim: _inFilm ? 0.0 : 0.54,
+              centerYFactor: 0.44,
             ),
 
-            // Crossfade between Intro Film & 3-Step Setup Wizard
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 1050),
-              reverseDuration: const Duration(milliseconds: 600),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              child: _inFilm
-                  ? IntroFilmOverlay(
-                      key: const ValueKey('intro_film'),
-                      bridge: widget.bridge,
-                      lang: _lang,
-                      muted: _muted,
-                      onLangChanged: _changeLang,
-                      onMuteToggled: _toggleMute,
-                      onFinished: _enterWizardFromFilm,
-                    )
-                  : _buildWizardScaffold(context, palette),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildWizardScaffold(BuildContext context, StagePalette palette) {
-    final media = MediaQuery.of(context);
-    final totalSteps = widget.initialHasKey ? 2 : 3;
-    final displayStep = widget.initialHasKey ? _step : (_step + 1);
-    final orbSpacerH = (media.size.height * 0.125).clamp(72.0, 118.0);
-
-    return KeyedSubtree(
-      key: const ValueKey('setup_wizard'),
-      child: SafeArea(
-        child: Column(
-          children: [
-            // Top Glass Pill Bar: Back + Stepper Dots + Language + Mute
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
-              child: Row(
-                children: [
-                  if (_step > _firstStep)
-                    GlassIconPillButton(
-                      icon: Icons.arrow_back_ios_new_rounded,
-                      accentColor: palette.accent,
-                      onTap: () => _goToStep(_step - 1),
-                    )
-                  else
-                    const SizedBox(width: 44),
-                  const Spacer(),
-                  _StepperIndicator(
-                    currentStep: displayStep,
-                    totalSteps: totalSteps,
-                    accentColor: palette.accent,
-                    accentSoft: palette.accentSoft,
+            // 2. Active Stage Content
+            if (_inFilm)
+              IntroFilmOverlay(
+                bridge: widget.bridge,
+                lang: _lang,
+                muted: _muted,
+                onLangChanged: _setLang,
+                onToggleMute: _toggleMute,
+                onBeginSetup: _onFilmBeginSetup,
+              )
+            else
+              AnimatedOpacity(
+                opacity: _exitingWizard ? 0.0 : 1.0,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    top: topPad + 10,
+                    bottom: botPad + 16,
+                    left: 20,
+                    right: 20,
                   ),
-                  const Spacer(),
-                  GlassLanguagePill(
-                    lang: _lang,
-                    accentColor: palette.accent,
-                    onChanged: _changeLang,
-                  ),
-                  const SizedBox(width: 8),
-                  GlassIconPillButton(
-                    icon: _muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                    iconColor: _muted ? OnbColors.muted : OnbColors.white,
-                    accentColor: palette.accent,
-                    onTap: _toggleMute,
-                  ),
-                ],
-              ),
-            ),
-
-            // Open showcase headroom so the glowing Voice Orb gleams cleanly above caption text
-            SizedBox(height: orbSpacerH),
-
-            // Frosted Glass HUD Caption Box with Step Tag & Word-by-Word Reveal
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
-              child: FrostedGlassContainer(
-                borderRadius: 22,
-                padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
-                accentColor: palette.accent,
-                highlighted: _orbSpeaking,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        color: palette.accent.withOpacity(0.20),
-                        border: Border.all(color: palette.accentSoft.withOpacity(0.42)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      // Clean Minimal Top Bar (Zero Skip buttons!)
+                      Row(
+                        children: <Widget>[
+                          Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 16,
+                            color: palette.accentSoft,
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            OnbStrings.compactBrand,
+                            style: TextStyle(
+                              fontFamily: OnbType.displayFamily,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 4.5,
+                              color: palette.accentSoft,
+                              shadows: OnbType.openTextShadows,
+                            ),
+                          ),
+                          const Spacer(),
+                          GlassLangPill(
+                            lang: _lang,
+                            onChanged: _setLang,
+                            accentColor: palette.accentSoft,
+                          ),
+                          const SizedBox(width: 10),
+                          GlassMuteIconButton(
+                            muted: _muted,
+                            onTap: _toggleMute,
+                            accentColor: palette.accentSoft,
+                          ),
+                        ],
                       ),
-                      child: Text(
-                        OnbStrings.stepTag(displayStep, totalSteps, _lang),
-                        style: OnbType.label.copyWith(
-                          fontSize: 11,
-                          letterSpacing: 1.6,
-                          color: palette.accentSoft,
-                          fontWeight: FontWeight.w700,
+
+                      const SizedBox(height: 16),
+
+                      // Open-Space Voice Caption HUD (NO dark heavy box!)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 74),
+                          child: Center(
+                            child: HudAnimatedText(
+                              key: ValueKey<String>(
+                                '${_activeCue.id}_$_lang',
+                              ),
+                              text: _activeCue.textFor(_lang),
+                              positionMs: _cuePosMs,
+                              durationMs: _cueDurMs,
+                              style: OnbType.hudStatement,
+                              accentColor: palette.accentSoft,
+                              deepAccentColor: palette.accent,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 280),
-                      child: HudAnimatedText(
-                        key: ValueKey('cue_${_activeCue.id}_${_lang}_$_cueNonce'),
-                        text: _activeCue.text(_lang),
-                        durationMs: _activeCueDurMs,
-                        style: OnbType.hudStatement,
-                        accentColor: palette.accentSoft,
-                        deepAccentColor: palette.accentDeep,
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
 
-            // Scrollable Wizard Step Body
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(18, 2, 18, 28),
-                physics: const BouncingScrollPhysics(),
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 360),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  child: switch (_step) {
-                    0 => GeminiKeyStep(
-                        key: const ValueKey('step_key'),
-                        bridge: widget.bridge,
-                        lang: _lang,
-                        initialKey: widget.initialApiKey,
-                        playCue: _playCue,
-                        onNext: () => _goToStep(1),
+                      const SizedBox(height: 14),
+
+                      // Glassmorphism Step Body
+                      Expanded(
+                        child: SetupWizardSteps(
+                          bridge: widget.bridge,
+                          step: _wizardStep,
+                          lang: _lang,
+                          initialApiKey: _savedApiKey,
+                          onKeySaved: _saveKey,
+                          onPlayCue: _playCue,
+                          onPlayCueAndWait: playCueAndWait,
+                          onNext: _advanceStep,
+                          onFinish: _finishWizard,
+                        ),
                       ),
-                    1 => PermissionsStep(
-                        key: const ValueKey('step_perms'),
-                        bridge: widget.bridge,
-                        lang: _lang,
-                        playCue: _playCue,
-                        onNext: () => _goToStep(2),
+
+                      const SizedBox(height: 8),
+
+                      // Thin 4-dot stepper at bottom (Maya original style)
+                      Center(
+                        child: OrbStepperBar(
+                          currentIndex: _wizardStep + 1,
+                          accentColor: palette.accentSoft,
+                        ),
                       ),
-                    _ => BackgroundAccessStep(
-                        key: const ValueKey('step_access'),
-                        bridge: widget.bridge,
-                        lang: _lang,
-                        playCue: _playCue,
-                        onFinish: () {
-                          widget.bridge.stopAllOnboardingAudio();
-                          widget.onCompleted(true);
-                        },
-                      ),
-                  },
+                    ],
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ),
@@ -370,67 +462,7 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator> {
   }
 }
 
-class _StepperIndicator extends StatelessWidget {
-  const _StepperIndicator({
-    required this.currentStep,
-    required this.totalSteps,
-    required this.accentColor,
-    required this.accentSoft,
-  });
-
-  final int currentStep;
-  final int totalSteps;
-  final Color accentColor;
-  final Color accentSoft;
-
-  @override
-  Widget build(BuildContext context) {
-    return FrostedGlassContainer(
-      borderRadius: 18,
-      blurSigma: 18,
-      accentColor: accentColor,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 1; i <= totalSteps; i++) ...[
-            if (i > 1)
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 260),
-                width: 20,
-                height: 2,
-                margin: const EdgeInsets.symmetric(horizontal: 4),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(2),
-                  color: i <= currentStep ? accentSoft : Colors.white.withOpacity(0.22),
-                ),
-              ),
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 260),
-              width: i == currentStep ? 11 : 8,
-              height: i == currentStep ? 11 : 8,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: i == currentStep
-                    ? accentSoft
-                    : (i < currentStep ? accentColor : Colors.white.withOpacity(0.18)),
-                border: Border.all(
-                  color: i <= currentStep ? accentSoft : Colors.white.withOpacity(0.35),
-                  width: 1.2,
-                ),
-                boxShadow: i == currentStep
-                    ? [BoxShadow(color: accentColor.withOpacity(0.75), blurRadius: 8)]
-                    : null,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// Velvet Dusk & Rose-Gold Frosted Glassmorphism Home Arrival Banner.
+/// Velvet Rose-Gold Greeting Overlay played after onboarding finishes on HomeScreen.
 class HomeGreetingOverlay extends StatefulWidget {
   const HomeGreetingOverlay({
     super.key,
@@ -449,113 +481,186 @@ class HomeGreetingOverlay extends StatefulWidget {
 
 class _HomeGreetingOverlayState extends State<HomeGreetingOverlay>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _fadeCtrl;
-  Timer? _autoDismiss;
+  final Stopwatch _watch = Stopwatch();
+  late final Ticker _ticker;
+  StreamSubscription<Map<String, dynamic>>? _sub;
+  Timer? _autoHoldTimer;
+
+  bool _visible = true;
+  bool _dismissed = false;
+  bool _cueStarted = false;
+  int _posMs = 0;
+  int _durMs = OnbCues.homeHello.hiDurationMs;
+  int _anchorMs = 0;
 
   @override
   void initState() {
     super.initState();
-    _fadeCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 460),
-    )..forward();
-
     const cue = OnbCues.homeHello;
-    final durMs = cue.durationMs(widget.lang);
-    widget.bridge.playOnboardingCue(cue.id, widget.lang);
+    _durMs = cue.durationFor(widget.lang);
+    _watch.start();
 
-    _autoDismiss = Timer(Duration(milliseconds: durMs + 1600), _dismiss);
+    _sub = widget.bridge.onboardingAudioEvents.stream.listen((ev) {
+      if (!mounted) return;
+      if (ev['cueId'] != cue.id) return;
+      final event = ev['event'] as String?;
+      if (event == 'cue_start') {
+        setState(() {
+          _cueStarted = true;
+          _posMs = 0;
+          _durMs = (ev['durationMs'] as num?)?.toInt() ?? _durMs;
+          _anchorMs = _watch.elapsedMilliseconds;
+        });
+      } else if (event == 'cue_pos') {
+        setState(() {
+          _cueStarted = true;
+          _posMs = (ev['positionMs'] as num?)?.toInt() ?? _posMs;
+          _durMs = (ev['durationMs'] as num?)?.toInt() ?? _durMs;
+          _anchorMs = _watch.elapsedMilliseconds;
+        });
+      } else if (event == 'cue_done' || event == 'cue_error') {
+        setState(() => _posMs = _durMs);
+        _scheduleDismiss();
+      }
+    });
+
+    _ticker = createTicker((Duration _) {
+      if (!mounted || !_cueStarted) return;
+      final now = _watch.elapsedMilliseconds;
+      final delta = (now - _anchorMs).clamp(0, 85);
+      if (delta > 0 && _posMs < _durMs) {
+        setState(() {
+          _posMs = (_posMs + delta > _durMs ? _durMs : _posMs + delta);
+          _anchorMs = now;
+        });
+      }
+    })
+      ..start();
+
+    widget.bridge.playOnboardingCue(cue.id, widget.lang);
+    _autoHoldTimer = Timer(Duration(milliseconds: _durMs + 3200), _dismiss);
   }
 
-  Future<void> _dismiss() async {
-    _autoDismiss?.cancel();
-    if (!mounted) return;
-    await _fadeCtrl.reverse();
-    if (mounted) widget.onDismissed();
+  void _scheduleDismiss() {
+    _autoHoldTimer?.cancel();
+    _autoHoldTimer = Timer(const Duration(milliseconds: 1300), _dismiss);
+  }
+
+  void _dismiss() {
+    if (_dismissed || !mounted) return;
+    _dismissed = true;
+    setState(() => _visible = false);
+    Timer(const Duration(milliseconds: 340), () {
+      if (mounted) widget.onDismissed();
+    });
   }
 
   @override
   void dispose() {
-    _autoDismiss?.cancel();
-    _fadeCtrl.dispose();
+    _autoHoldTimer?.cancel();
+    _sub?.cancel();
+    _ticker.dispose();
+    _watch.stop();
+    widget.bridge.stopOnboardingCue();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final safeTop = MediaQuery.of(context).padding.top;
-    const cue = OnbCues.homeHello;
     const palette = OnbPalettes.home;
+    const cue = OnbCues.homeHello;
 
-    return Positioned(
-      top: safeTop + 14,
-      left: 16,
-      right: 16,
-      child: FadeTransition(
-        opacity: CurvedAnimation(parent: _fadeCtrl, curve: Curves.easeOutCubic),
-        child: SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(0, -0.2),
-            end: Offset.zero,
-          ).animate(CurvedAnimation(parent: _fadeCtrl, curve: Curves.easeOutCubic)),
-          child: GestureDetector(
-            onTap: _dismiss,
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(24),
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    palette.skyTop.withOpacity(0.92),
-                    palette.skyBot.withOpacity(0.94),
-                  ],
-                ),
-              ),
-              child: FrostedGlassContainer(
-                borderRadius: 24,
-                padding: const EdgeInsets.fromLTRB(18, 15, 18, 16),
-                accentColor: palette.accent,
-                highlighted: true,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          width: 10,
-                          height: 10,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: palette.accentSoft,
-                            boxShadow: [
-                              BoxShadow(color: palette.accent.withOpacity(0.85), blurRadius: 10),
+    return IgnorePointer(
+      ignoring: !_visible,
+      child: AnimatedOpacity(
+        opacity: _visible ? 1.0 : 0.0,
+        duration: const Duration(milliseconds: 340),
+        curve: Curves.easeOutCubic,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _dismiss,
+          child: SafeArea(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(24),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(18, 14, 14, 16),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(24),
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: <Color>[
+                            palette.bgBottom.withOpacity(0.86),
+                            palette.bgTop.withOpacity(0.90),
+                          ],
+                        ),
+                        border: Border.all(
+                          color: palette.accentSoft.withOpacity(0.55),
+                          width: 1.2,
+                        ),
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(
+                            color: palette.auroraPrimary.withOpacity(0.28),
+                            blurRadius: 28,
+                            spreadRadius: 1,
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Icon(
+                                Icons.auto_awesome_rounded,
+                                size: 16,
+                                color: palette.accentSoft,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                OnbStrings.compactBrand,
+                                style: TextStyle(
+                                  fontFamily: OnbType.displayFamily,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 3.5,
+                                  color: palette.accentSoft,
+                                ),
+                              ),
+                              const Spacer(),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(),
+                                icon: const Icon(
+                                  Icons.close_rounded,
+                                  size: 18,
+                                  color: OnbColors.soft,
+                                ),
+                                onPressed: _dismiss,
+                              ),
                             ],
                           ),
-                        ),
-                        const SizedBox(width: 9),
-                        Text(
-                          OnbStrings.brandTitle,
-                          style: OnbType.label.copyWith(
-                            color: palette.accentSoft,
-                            letterSpacing: 2.6,
-                            fontWeight: FontWeight.w700,
+                          const SizedBox(height: 8),
+                          HudAnimatedText(
+                            key: ValueKey<String>('home_hello_${widget.lang}'),
+                            text: cue.textFor(widget.lang),
+                            positionMs: _posMs,
+                            durationMs: _durMs,
+                            style: OnbType.hudStatement.copyWith(fontSize: 21),
+                            accentColor: palette.accentSoft,
+                            deepAccentColor: palette.accent,
                           ),
-                        ),
-                        const Spacer(),
-                        const Icon(Icons.close_rounded, color: OnbColors.soft, size: 18),
-                      ],
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 10),
-                    HudAnimatedText(
-                      text: cue.text(widget.lang),
-                      durationMs: cue.durationMs(widget.lang),
-                      style: OnbType.hudStatement.copyWith(fontSize: 19.5),
-                      accentColor: palette.accentSoft,
-                      deepAccentColor: palette.accentDeep,
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),

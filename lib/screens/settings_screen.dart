@@ -228,10 +228,15 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   bool _bossEnrolled = false;
   int _bossSampleCount = 0;
 
+  void _onBridgeSettingsChanged() {
+    if (mounted) _load();
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.bridge.settingsRevision.addListener(_onBridgeSettingsChanged);
     _load();
     _refreshStatus();
   }
@@ -239,6 +244,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.bridge.settingsRevision.removeListener(_onBridgeSettingsChanged);
     for (final c in [_apiKey]) {
       c.dispose();
     }

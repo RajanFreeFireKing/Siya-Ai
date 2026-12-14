@@ -42,6 +42,9 @@ class SiyaBridge extends ChangeNotifier {
   /// Native se aayi error ka code (no_key, no_mic, connection...). UI dikhane ke baad null kar deta hai.
   final ValueNotifier<String?> error = ValueNotifier<String?>(null);
 
+  /// Settings save hone par bump hota hai taaki pre-mounted SettingsScreen turant reload ho.
+  final ValueNotifier<int> settingsRevision = ValueNotifier<int>(0);
+
   /// Onboarding Intro Film aur Setup Wizard voice cues ke events (`onb_audio`).
   final StreamController<Map<String, dynamic>> onboardingAudioEvents =
       StreamController<Map<String, dynamic>>.broadcast();
@@ -263,6 +266,7 @@ class SiyaBridge extends ChangeNotifier {
       notifyListeners();
     }
     await _method.invokeMethod<void>('saveSettings', s);
+    settingsRevision.value++;
   }
 
   Future<Map<String, dynamic>> getStatus() async =>
@@ -493,6 +497,7 @@ class SiyaBridge extends ChangeNotifier {
     amp.dispose();
     transcript.dispose();
     error.dispose();
+    settingsRevision.dispose();
     super.dispose();
   }
 }

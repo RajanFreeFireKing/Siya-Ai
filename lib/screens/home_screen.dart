@@ -339,7 +339,7 @@ class _HomeScreenState extends State<HomeScreen>
             ),
           ),
               AnimatedSwitcher(
-                duration: const Duration(milliseconds: 520),
+                duration: const Duration(milliseconds: 320),
                 switchInCurve: Curves.easeOutCubic,
                 switchOutCurve: Curves.easeInCubic,
                 child: _showOnboarding

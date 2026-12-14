@@ -1,444 +1,455 @@
-import 'package:dio/dio.dart';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../bridge/siya_bridge.dart';
 import 'onboarding_theme.dart';
 
-/// Callback signature allowing steps to trigger pre-recorded voice cues & synchronized HUD captions.
-typedef CueTrigger = void Function(OnbCueSpec cue);
-
-class _SecondaryGlassButton extends StatelessWidget {
-  const _SecondaryGlassButton({
-    required this.label,
-    required this.accentColor,
-    required this.onTap,
-    this.icon,
+/// Multi-step frosted Glassmorphism setup wizard (Step 1: Gemini Key,
+/// Step 2: Permissions, Step 3: Background & Device Control).
+class SetupWizardSteps extends StatelessWidget {
+  const SetupWizardSteps({
+    super.key,
+    required this.bridge,
+    required this.step,
+    required this.lang,
+    required this.initialApiKey,
+    required this.onKeySaved,
+    required this.onPlayCue,
+    required this.onPlayCueAndWait,
+    required this.onNext,
+    required this.onFinish,
   });
 
-  final String label;
-  final Color accentColor;
-  final VoidCallback onTap;
-  final IconData? icon;
+  final SiyaBridge bridge;
+  final int step;
+  final String lang;
+  final String initialApiKey;
+  final Future<void> Function(String key) onKeySaved;
+  final void Function(OnbCueSpec cue, {bool force}) onPlayCue;
+  final Future<bool> Function(OnbCueSpec cue, {bool force}) onPlayCueAndWait;
+  final VoidCallback onNext;
+  final VoidCallback onFinish;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: FrostedGlassContainer(
-        borderRadius: 24,
-        blurSigma: 18,
-        fillOpacity: 0.08,
-        accentColor: accentColor,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 17, color: accentColor),
-              const SizedBox(width: 8),
-            ],
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: OnbType.label.copyWith(
-                  fontSize: 14,
-                  color: OnbColors.white,
-                  fontWeight: FontWeight.w700,
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 380),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      child: switch (step) {
+        0 => _GeminiKeyStep(
+            key: const ValueKey<String>('wiz_key'),
+            bridge: bridge,
+            lang: lang,
+            initialApiKey: initialApiKey,
+            onKeySaved: onKeySaved,
+            onPlayCue: onPlayCue,
+            onPlayCueAndWait: onPlayCueAndWait,
+            onNext: onNext,
+          ),
+        1 => _PermissionsStep(
+            key: const ValueKey<String>('wiz_perm'),
+            bridge: bridge,
+            lang: lang,
+            onPlayCue: onPlayCue,
+            onPlayCueAndWait: onPlayCueAndWait,
+            onNext: onNext,
+          ),
+        _ => _AccessStep(
+            key: const ValueKey<String>('wiz_access'),
+            bridge: bridge,
+            lang: lang,
+            onPlayCue: onPlayCue,
+            onPlayCueAndWait: onPlayCueAndWait,
+            onFinish: onFinish,
+          ),
+      },
+    );
+  }
+}
+
+enum _KeyCheckOutcome { ok, rejected, networkError }
+
+// =============================================================================
+// STEP 1: Gemini Brain Setup (NO Skip button, NO Paste button, persistent Save)
+// =============================================================================
+class _GeminiKeyStep extends StatefulWidget {
+  const _GeminiKeyStep({
+    super.key,
+    required this.bridge,
+    required this.lang,
+    required this.initialApiKey,
+    required this.onKeySaved,
+    required this.onPlayCue,
+    required this.onPlayCueAndWait,
+    required this.onNext,
+  });
+
+  final SiyaBridge bridge;
+  final String lang;
+  final String initialApiKey;
+  final Future<void> Function(String key) onKeySaved;
+  final void Function(OnbCueSpec cue, {bool force}) onPlayCue;
+  final Future<bool> Function(OnbCueSpec cue, {bool force}) onPlayCueAndWait;
+  final VoidCallback onNext;
+
+  @override
+  State<_GeminiKeyStep> createState() => _GeminiKeyStepState();
+}
+
+class _GeminiKeyStepState extends State<_GeminiKeyStep> {
+  late final TextEditingController _ctrl;
+  final FocusNode _focus = FocusNode();
+
+  bool _obscure = true;
+  bool _busy = false;
+  bool _savedConfirm = false;
+  bool _allowForceSave = false;
+  String? _errorMsg;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialApiKey.trim());
+    _focus.addListener(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  bool _looksLikeGeminiKey(String raw) {
+    final k = raw.trim();
+    return k.startsWith('AIza') && k.length >= 20;
+  }
+
+  Future<_KeyCheckOutcome> _verifyWithGemini(String key) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models?key=${Uri.encodeQueryComponent(key)}',
+      );
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 6));
+      final res = await req.close().timeout(const Duration(seconds: 6));
+      await res.drain<void>();
+      if (res.statusCode == 200) return _KeyCheckOutcome.ok;
+      if (res.statusCode == 400 || res.statusCode == 401 || res.statusCode == 403) {
+        return _KeyCheckOutcome.rejected;
+      }
+      return _KeyCheckOutcome.ok;
+    } catch (_) {
+      return _KeyCheckOutcome.networkError;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _saveAndContinue({bool forceOffline = false}) async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+
+    final key = _ctrl.text.trim();
+    if (!_looksLikeGeminiKey(key)) {
+      setState(() {
+        _savedConfirm = false;
+        _allowForceSave = false;
+        _errorMsg = OnbStrings.keyInvalidFormat(widget.lang);
+      });
+      widget.onPlayCue(OnbCues.keyBad, force: true);
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _errorMsg = null;
+      _allowForceSave = false;
+    });
+
+    final outcome = forceOffline
+        ? _KeyCheckOutcome.ok
+        : await _verifyWithGemini(key);
+    if (!mounted) return;
+
+    if (outcome == _KeyCheckOutcome.rejected) {
+      setState(() {
+        _busy = false;
+        _savedConfirm = false;
+        _allowForceSave = true;
+        _errorMsg = OnbStrings.keyRejectedError(widget.lang);
+      });
+      widget.onPlayCue(OnbCues.keyBad, force: true);
+      return;
+    }
+
+    // Persist immediately into SharedPreferences (siya_prefs -> api_key) and
+    // refresh pre-mounted SettingsScreen before advancing.
+    await widget.onKeySaved(key);
+    if (!mounted) return;
+
+    setState(() {
+      _savedConfirm = true;
+      _errorMsg = null;
+    });
+
+    // Strictly await key_ok voice clip completion so audio never cuts off.
+    await widget.onPlayCueAndWait(OnbCues.keyOk, force: true);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    widget.onNext();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = widget.lang;
+    const palette = OnbPalettes.key;
+
+    return SingleChildScrollView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          FrostedGlassContainer(
+            accentColor: palette.accentSoft,
+            tintColor: palette.glassTint,
+            padding: const EdgeInsets.fromLTRB(18, 18, 18, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Container(
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: OnbColors.gold.withOpacity(0.14),
+                        border: Border.all(
+                          color: OnbColors.gold.withOpacity(0.55),
+                        ),
+                      ),
+                      child: const Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 16,
+                        color: OnbColors.gold,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        OnbStrings.keyTitle(l),
+                        style: OnbType.cardTitle,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
+                const SizedBox(height: 16),
+
+                // 4 Golden-Ring Numbered Instructions
+                _GoldenNumberRow(number: '1', text: OnbStrings.keyStep1(l)),
+                const SizedBox(height: 11),
+                _GoldenNumberRow(number: '2', text: OnbStrings.keyStep2(l)),
+                const SizedBox(height: 11),
+                _GoldenNumberRow(number: '3', text: OnbStrings.keyStep3(l)),
+                const SizedBox(height: 11),
+                _GoldenNumberRow(number: '4', text: OnbStrings.keyStep4(l)),
+
+                const SizedBox(height: 16),
+
+                // "Free key lo" glass pill
+                GlassSecondaryPill(
+                  label: OnbStrings.getFreeKey(l),
+                  icon: Icons.open_in_new_rounded,
+                  accentColor: palette.accentSoft,
+                  onTap: () => widget.bridge.openUrl(
+                    'https://aistudio.google.com/apikey',
+                  ),
+                ),
+
+                const SizedBox(height: 16),
+
+                // Clean underlined Glass API Key input field (no Paste button!)
+                Container(
+                  decoration: BoxDecoration(
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(14),
+                      bottom: Radius.circular(6),
+                    ),
+                    color: Colors.white.withOpacity(0.06),
+                    border: Border(
+                      bottom: BorderSide(
+                        color: _focus.hasFocus
+                            ? palette.accentSoft
+                            : palette.accent.withOpacity(0.55),
+                        width: _focus.hasFocus ? 2.0 : 1.4,
+                      ),
+                    ),
+                  ),
+                  child: TextField(
+                    controller: _ctrl,
+                    focusNode: _focus,
+                    obscureText: _obscure,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      color: OnbColors.white,
+                      letterSpacing: 0.4,
+                    ),
+                    onChanged: (_) {
+                      if (_errorMsg != null || _savedConfirm || _allowForceSave) {
+                        setState(() {
+                          _errorMsg = null;
+                          _savedConfirm = false;
+                          _allowForceSave = false;
+                        });
+                      } else {
+                        setState(() {});
+                      }
+                    },
+                    onSubmitted: (_) => _saveAndContinue(),
+                    decoration: InputDecoration(
+                      hintText: OnbStrings.keyHint(l),
+                      hintStyle: const TextStyle(
+                        fontSize: 14.5,
+                        color: OnbColors.muted,
+                      ),
+                      prefixIcon: Icon(
+                        Icons.lock_outline_rounded,
+                        size: 19,
+                        color: _focus.hasFocus
+                            ? palette.accentSoft
+                            : OnbColors.muted,
+                      ),
+                      suffixIcon: IconButton(
+                        tooltip: _obscure ? 'Show' : 'Hide',
+                        icon: Icon(
+                          _obscure
+                              ? Icons.visibility_off_rounded
+                              : Icons.visibility_rounded,
+                          size: 19,
+                          color: OnbColors.muted,
+                        ),
+                        onPressed: () => setState(() => _obscure = !_obscure),
+                      ),
+                      border: InputBorder.none,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 14,
+                      ),
+                    ),
+                  ),
+                ),
+
+                if (_savedConfirm) ...<Widget>[
+                  const SizedBox(height: 11),
+                  Row(
+                    children: <Widget>[
+                      const Icon(
+                        Icons.check_circle_rounded,
+                        size: 17,
+                        color: OnbColors.mint,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          OnbStrings.keySavedOk(l),
+                          style: OnbType.label.copyWith(color: OnbColors.mint),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+
+                if (_errorMsg != null) ...<Widget>[
+                  const SizedBox(height: 11),
+                  Text(
+                    _errorMsg!,
+                    style: OnbType.label.copyWith(color: OnbColors.coral),
+                  ),
+                  if (_allowForceSave) ...<Widget>[
+                    const SizedBox(height: 10),
+                    GlassSecondaryPill(
+                      label: OnbStrings.saveAnywayOffline(l),
+                      icon: Icons.save_rounded,
+                      accentColor: OnbColors.gold,
+                      compact: true,
+                      onTap: () => _saveAndContinue(forceOffline: true),
+                    ),
+                  ],
+                ],
+
+                const SizedBox(height: 13),
+
+                Text(
+                  OnbStrings.keyPrivacy(l),
+                  textAlign: TextAlign.center,
+                  style: OnbType.label.copyWith(
+                    fontSize: 12,
+                    color: OnbColors.muted,
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+
+          const SizedBox(height: 16),
+
+          // Primary CTA: Save karke aage badho (ZERO Skip buttons!)
+          GlowingGlassButton(
+            label: OnbStrings.saveAndNext(l),
+            palette: palette,
+            busy: _busy,
+            enabled: _ctrl.text.trim().isNotEmpty,
+            leadingArrow: true,
+            onTap: _ctrl.text.trim().isEmpty ? null : () => _saveAndContinue(),
+          ),
+        ],
       ),
     );
   }
 }
 
-/// STEP 1: Gemini API Key setup with frosted Glassmorphism cards (no skip buttons).
-class GeminiKeyStep extends StatefulWidget {
-  const GeminiKeyStep({
-    super.key,
-    required this.bridge,
-    required this.lang,
-    required this.playCue,
-    required this.onNext,
-    this.initialKey = '',
-  });
-
-  final SiyaBridge bridge;
-  final String lang;
-  final CueTrigger playCue;
-  final VoidCallback onNext;
-  final String initialKey;
-
-  @override
-  State<GeminiKeyStep> createState() => _GeminiKeyStepState();
-}
-
-class _GeminiKeyStepState extends State<GeminiKeyStep> {
-  late final TextEditingController _controller;
-  final FocusNode _focus = FocusNode();
-  bool _obscure = true;
-  bool _testing = false;
-  bool _showDirectSave = false;
-  String? _statusMsg;
-  bool _statusIsError = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: widget.initialKey);
-    _controller.addListener(_onTextChanged);
-    _focus.addListener(_onTextChanged);
-  }
-
-  void _onTextChanged() {
-    if (mounted) setState(() {});
-  }
-
-  bool _looksLikeGeminiKey(String k) {
-    final t = k.trim();
-    return RegExp(r'^AIza[0-9A-Za-z_\-]{25,}$').hasMatch(t);
-  }
-
-  Future<void> _pasteFromClipboard() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final raw = (data?.text ?? '').trim();
-    if (!mounted) return;
-    if (raw.isEmpty) {
-      setState(() {
-        _statusIsError = true;
-        _statusMsg = widget.lang == 'en' ? 'Clipboard is empty' : 'Clipboard khaali hai';
-      });
-      return;
-    }
-    _controller.text = raw;
-    _controller.selection = TextSelection.collapsed(offset: raw.length);
-    setState(() {
-      _statusMsg = null;
-      _statusIsError = false;
-    });
-  }
-
-  Future<void> _openAiStudio() async {
-    await widget.bridge.openUrl('https://aistudio.google.com/apikey');
-  }
-
-  Future<void> _verifyAndSave() async {
-    final key = _controller.text.trim();
-    if (key.isEmpty || _testing) return;
-    _focus.unfocus();
-
-    if (!_looksLikeGeminiKey(key)) {
-      widget.playCue(OnbCues.keyBad);
-      setState(() {
-        _statusIsError = true;
-        _statusMsg = widget.lang == 'en'
-            ? 'Key usually starts with AIza... Check once more or save directly.'
-            : 'Key aam taur par AIza... se shuru hoti hai — dobara check karo ya seedhe save karo.';
-        _showDirectSave = true;
-      });
-      return;
-    }
-
-    setState(() {
-      _testing = true;
-      _statusMsg = null;
-      _statusIsError = false;
-    });
-
-    try {
-      final dio = Dio(BaseOptions(
-        connectTimeout: const Duration(seconds: 6),
-        receiveTimeout: const Duration(seconds: 6),
-        validateStatus: (_) => true,
-      ));
-      final res = await dio.get<dynamic>(
-        'https://generativelanguage.googleapis.com/v1beta/models',
-        queryParameters: {'key': key},
-      );
-      if (!mounted) return;
-      final code = res.statusCode ?? 0;
-      if (code >= 200 && code < 300) {
-        await widget.bridge.saveSettings({'api_key': key});
-        widget.playCue(OnbCues.keyOk);
-        setState(() {
-          _testing = false;
-          _statusIsError = false;
-          _statusMsg = widget.lang == 'en' ? 'Key verified & saved!' : 'Key verified — save ho gayi!';
-        });
-        await Future<void>.delayed(const Duration(milliseconds: 1150));
-        if (mounted) widget.onNext();
-      } else {
-        widget.playCue(OnbCues.keyBad);
-        setState(() {
-          _testing = false;
-          _statusIsError = true;
-          _showDirectSave = true;
-          _statusMsg = widget.lang == 'en'
-              ? 'Server returned status $code. Double-check key or save anyway.'
-              : 'Key check fail (code $code). Check karo ya bina check ke save karo.';
-        });
-      }
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _testing = false;
-        _statusIsError = true;
-        _showDirectSave = true;
-        _statusMsg = widget.lang == 'en'
-            ? 'Network unavailable — you can still save without verifying.'
-            : 'Internet slow/band hai — aap bina check kiye bhi save kar sakte ho.';
-      });
-    }
-  }
-
-  Future<void> _saveDirect() async {
-    final key = _controller.text.trim();
-    if (key.isEmpty) return;
-    await widget.bridge.saveSettings({'api_key': key});
-    widget.playCue(OnbCues.keyOk);
-    await Future<void>.delayed(const Duration(milliseconds: 700));
-    if (mounted) widget.onNext();
-  }
-
-  Future<void> _handleAlreadyHave() async {
-    widget.playCue(OnbCues.keyHave);
-    await Future<void>.delayed(const Duration(milliseconds: 650));
-    if (mounted) widget.onNext();
-  }
-
-  @override
-  void dispose() {
-    _controller.removeListener(_onTextChanged);
-    _focus.removeListener(_onTextChanged);
-    _controller.dispose();
-    _focus.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final lang = widget.lang;
-    final hasInput = _controller.text.trim().isNotEmpty;
-    const palette = OnbPalettes.key;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        FrostedGlassContainer(
-          borderRadius: 22,
-          padding: const EdgeInsets.all(16),
-          accentColor: palette.accent,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: palette.accent.withOpacity(0.22),
-                      border: Border.all(color: palette.accentSoft.withOpacity(0.5)),
-                    ),
-                    child: const Icon(Icons.auto_awesome_rounded, color: OnbColors.gold, size: 16),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(OnbStrings.keyTitle(lang), style: OnbType.cardTitle),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              _NumberedGuideRow(numText: '1', text: OnbStrings.keyStep1(lang), accentColor: palette.accentSoft),
-              const SizedBox(height: 9),
-              _NumberedGuideRow(numText: '2', text: OnbStrings.keyStep2(lang), accentColor: palette.accentSoft),
-              const SizedBox(height: 9),
-              _NumberedGuideRow(numText: '3', text: OnbStrings.keyStep3(lang), accentColor: palette.accentSoft),
-              const SizedBox(height: 9),
-              _NumberedGuideRow(numText: '4', text: OnbStrings.keyStep4(lang), accentColor: palette.accentSoft),
-              const SizedBox(height: 14),
-              _SecondaryGlassButton(
-                label: OnbStrings.getFreeKey(lang),
-                accentColor: palette.accentSoft,
-                icon: Icons.open_in_new_rounded,
-                onTap: _openAiStudio,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        FrostedGlassContainer(
-          borderRadius: 20,
-          padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
-          accentColor: palette.accent,
-          highlighted: _focus.hasFocus || hasInput,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _controller,
-                      focusNode: _focus,
-                      obscureText: _obscure,
-                      style: OnbType.body.copyWith(
-                        color: OnbColors.white,
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      cursorColor: palette.accentSoft,
-                      decoration: InputDecoration(
-                        border: InputBorder.none,
-                        hintText: OnbStrings.keyHint(lang),
-                        hintStyle: OnbType.body.copyWith(color: OnbColors.muted, fontSize: 14),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: _obscure ? OnbStrings.showKey(lang) : OnbStrings.hideKey(lang),
-                    onPressed: () => setState(() => _obscure = !_obscure),
-                    icon: Icon(
-                      _obscure ? Icons.visibility_off_rounded : Icons.visibility_rounded,
-                      color: OnbColors.soft,
-                      size: 20,
-                    ),
-                  ),
-                ],
-              ),
-              const Divider(height: 12, thickness: 0.7, color: Color(0x28FFFFFF)),
-              Row(
-                children: [
-                  GestureDetector(
-                    onTap: _pasteFromClipboard,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        color: palette.accent.withOpacity(0.20),
-                        border: Border.all(color: palette.accentSoft.withOpacity(0.45)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.content_paste_rounded, size: 15, color: palette.accentSoft),
-                          const SizedBox(width: 6),
-                          Text(
-                            OnbStrings.pasteKey(lang),
-                            style: OnbType.label.copyWith(color: OnbColors.white, fontSize: 12.5),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const Spacer(),
-                  if (hasInput)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(12),
-                        color: (_looksLikeGeminiKey(_controller.text)
-                                ? palette.accentSoft
-                                : OnbColors.pending)
-                            .withOpacity(0.18),
-                      ),
-                      child: Text(
-                        _looksLikeGeminiKey(_controller.text) ? 'Format OK' : 'AIza...',
-                        style: OnbType.label.copyWith(
-                          fontSize: 12,
-                          color: _looksLikeGeminiKey(_controller.text)
-                              ? palette.accentSoft
-                              : OnbColors.pending,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              if (_statusMsg != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _statusMsg!,
-                  style: OnbType.label.copyWith(
-                    color: _statusIsError ? OnbColors.error : palette.accentSoft,
-                    fontSize: 12.5,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        GlowingGlassButton(
-          label: _testing ? OnbStrings.testingKey(lang) : OnbStrings.saveAndContinue(lang),
-          enabled: hasInput,
-          loading: _testing,
-          accentColor: palette.accent,
-          deepColor: palette.accentDeep,
-          icon: Icons.arrow_forward_rounded,
-          onTap: _verifyAndSave,
-        ),
-        if (_showDirectSave && hasInput) ...[
-          const SizedBox(height: 10),
-          _SecondaryGlassButton(
-            label: OnbStrings.saveWithoutCheck(lang),
-            accentColor: palette.accentSoft,
-            icon: Icons.save_outlined,
-            onTap: _saveDirect,
-          ),
-        ],
-        const SizedBox(height: 10),
-        Center(
-          child: TextButton(
-            onPressed: _handleAlreadyHave,
-            child: Text(
-              OnbStrings.alreadyEnteredKey(lang),
-              style: OnbType.label.copyWith(color: OnbColors.soft, fontSize: 13),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _NumberedGuideRow extends StatelessWidget {
-  const _NumberedGuideRow({
-    required this.numText,
+class _GoldenNumberRow extends StatelessWidget {
+  const _GoldenNumberRow({
+    required this.number,
     required this.text,
-    required this.accentColor,
   });
 
-  final String numText;
+  final String number;
   final String text;
-  final Color accentColor;
 
   @override
   Widget build(BuildContext context) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
+      children: <Widget>[
         Container(
-          width: 24,
-          height: 24,
-          alignment: Alignment.center,
+          width: 26,
+          height: 26,
+          margin: const EdgeInsets.only(top: 1),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: accentColor.withOpacity(0.22),
-            border: Border.all(color: accentColor.withOpacity(0.55)),
+            color: OnbColors.gold.withOpacity(0.11),
+            border: Border.all(
+              color: OnbColors.gold.withOpacity(0.75),
+              width: 1.25,
+            ),
           ),
+          alignment: Alignment.center,
           child: Text(
-            numText,
-            style: OnbType.label.copyWith(
-              fontSize: 12.5,
-              color: OnbColors.white,
+            number,
+            style: const TextStyle(
+              fontFamily: OnbType.displayFamily,
+              fontSize: 13.5,
               fontWeight: FontWeight.w700,
+              color: OnbColors.gold,
             ),
           ),
         ),
@@ -446,7 +457,10 @@ class _NumberedGuideRow extends StatelessWidget {
         Expanded(
           child: Text(
             text,
-            style: OnbType.body.copyWith(fontSize: 14, color: OnbColors.soft),
+            style: OnbType.body.copyWith(
+              fontSize: 13.8,
+              color: OnbColors.white.withOpacity(0.92),
+            ),
           ),
         ),
       ],
@@ -454,156 +468,50 @@ class _NumberedGuideRow extends StatelessWidget {
   }
 }
 
-class _PermItemSpec {
-  const _PermItemSpec({
-    required this.group,
-    required this.statusKey,
-    required this.icon,
-    required this.titleHi,
-    required this.titleEn,
-    required this.descHi,
-    required this.descEn,
-    this.requiredPerm = false,
-  });
-
-  final String group;
-  final String statusKey;
-  final IconData icon;
-  final String titleHi;
-  final String titleEn;
-  final String descHi;
-  final String descEn;
-  final bool requiredPerm;
-}
-
-const List<_PermItemSpec> _kPermissionSpecs = [
-  _PermItemSpec(
-    group: 'mic',
-    statusKey: 'mic_perm',
-    icon: Icons.mic_rounded,
-    titleHi: 'Microphone',
-    titleEn: 'Microphone',
-    descHi: 'Aawaz sunne aur voice chat ke liye',
-    descEn: 'Hear your voice and talk with you',
-    requiredPerm: true,
-  ),
-  _PermItemSpec(
-    group: 'notifications',
-    statusKey: 'notifications',
-    icon: Icons.notifications_rounded,
-    titleHi: 'Notifications',
-    titleEn: 'Notifications',
-    descHi: 'Reminders aur foreground status ke liye',
-    descEn: 'Reminders and active background status',
-  ),
-  _PermItemSpec(
-    group: 'camera',
-    statusKey: 'camera_perm',
-    icon: Icons.camera_alt_rounded,
-    titleHi: 'Camera',
-    titleEn: 'Camera',
-    descHi: 'Pooche jaane par aas-paas dekhne ke liye',
-    descEn: 'See what you point at when asked',
-  ),
-  _PermItemSpec(
-    group: 'call_phone',
-    statusKey: 'call_phone_perm',
-    icon: Icons.call_rounded,
-    titleHi: 'Phone & Calls',
-    titleEn: 'Phone & Calls',
-    descHi: 'Aapke bolne par call milane ke liye',
-    descEn: 'Place calls when you ask',
-  ),
-  _PermItemSpec(
-    group: 'contacts',
-    statusKey: 'contacts_perm',
-    icon: Icons.contacts_rounded,
-    titleHi: 'Contacts',
-    titleEn: 'Contacts',
-    descHi: 'Naam bolkar sahi number dhundhne ke liye',
-    descEn: 'Match spoken names cleanly',
-  ),
-  _PermItemSpec(
-    group: 'sms',
-    statusKey: 'send_sms_perm',
-    icon: Icons.sms_rounded,
-    titleHi: 'SMS Messages',
-    titleEn: 'SMS Messages',
-    descHi: 'Bolkar message bhejne ke liye',
-    descEn: 'Send texts on command',
-  ),
-  _PermItemSpec(
-    group: 'location',
-    statusKey: 'location_perm',
-    icon: Icons.location_on_rounded,
-    titleHi: 'Location',
-    titleEn: 'Location',
-    descHi: 'Mausam aur aas-paas ki jankari ke liye',
-    descEn: 'Weather and nearby places',
-  ),
-  _PermItemSpec(
-    group: 'media',
-    statusKey: 'media_access',
-    icon: Icons.photo_library_rounded,
-    titleHi: 'Gallery & Files',
-    titleEn: 'Gallery & Files',
-    descHi: 'Photos aur media search ke liye',
-    descEn: 'Find and share media on request',
-  ),
-  _PermItemSpec(
-    group: 'answer_calls',
-    statusKey: 'answer_calls_perm',
-    icon: Icons.phone_callback_rounded,
-    titleHi: 'Answer Calls',
-    titleEn: 'Answer & Manage Calls',
-    descHi: 'Incoming calls manage karne ke liye',
-    descEn: 'Answer or screen incoming calls',
-  ),
-  _PermItemSpec(
-    group: 'bluetooth',
-    statusKey: 'bluetooth_perm',
-    icon: Icons.bluetooth_audio_rounded,
-    titleHi: 'Bluetooth Audio',
-    titleEn: 'Bluetooth Devices',
-    descHi: 'Earbuds aur headset ke saath baat karne ke liye',
-    descEn: 'Hands-free audio on headsets',
-  ),
-];
-
-/// STEP 2: 10-permission interactive checklist (Emerald & Teal Glassmorphism theme).
-class PermissionsStep extends StatefulWidget {
-  const PermissionsStep({
+// =============================================================================
+// STEP 2: Essential Runtime Permissions (Chained perm_say -> perm_trust)
+// =============================================================================
+class _PermissionsStep extends StatefulWidget {
+  const _PermissionsStep({
     super.key,
     required this.bridge,
     required this.lang,
-    required this.playCue,
+    required this.onPlayCue,
+    required this.onPlayCueAndWait,
     required this.onNext,
   });
 
   final SiyaBridge bridge;
   final String lang;
-  final CueTrigger playCue;
+  final void Function(OnbCueSpec cue, {bool force}) onPlayCue;
+  final Future<bool> Function(OnbCueSpec cue, {bool force}) onPlayCueAndWait;
   final VoidCallback onNext;
 
   @override
-  State<PermissionsStep> createState() => _PermissionsStepState();
+  State<_PermissionsStep> createState() => _PermissionsStepState();
 }
 
-class _PermissionsStepState extends State<PermissionsStep> with WidgetsBindingObserver {
-  Map<String, dynamic> _status = {};
-  bool _trustPlayed = false;
+class _PermissionsStepState extends State<_PermissionsStep>
+    with WidgetsBindingObserver {
+  Map<String, dynamic> _status = const <String, dynamic>{};
+  bool _requesting = false;
+  bool _advancing = false;
+  String? _warnText;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _refresh();
-    Future<void>.delayed(const Duration(milliseconds: 5900), () {
-      if (mounted && !_trustPlayed) {
-        _trustPlayed = true;
-        widget.playCue(OnbCues.permTrust);
-      }
-    });
+    _runChainedVoice();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PermissionsStep oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.lang != widget.lang) {
+      _runChainedVoice();
+    }
   }
 
   @override
@@ -613,158 +521,239 @@ class _PermissionsStepState extends State<PermissionsStep> with WidgetsBindingOb
     }
   }
 
-  Future<void> _refresh() async {
-    try {
-      final s = await widget.bridge.getStatus();
-      if (mounted) setState(() => _status = s);
-    } catch (_) {}
-  }
-
-  bool _isGranted(String key) => _status[key] == true;
-
-  Future<void> _requestOne(String group) async {
-    await widget.bridge.requestPermissionGroup(group);
-    await _refresh();
-  }
-
-  Future<void> _requestAll() async {
-    await widget.bridge.requestPermissionGroup('all');
-    await _refresh();
-  }
-
-  Future<void> _handleNext() async {
-    if (!_isGranted('mic_perm')) {
-      widget.playCue(OnbCues.permMicNo);
-      return;
-    }
-    widget.playCue(OnbCues.permDone);
-    await Future<void>.delayed(const Duration(milliseconds: 900));
-    if (mounted) widget.onNext();
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
+  Future<void> _runChainedVoice() async {
+    final completedSay = await widget.onPlayCueAndWait(
+      OnbCues.permSay,
+      force: true,
+    );
+    if (!mounted || !completedSay || _advancing) return;
+    await widget.onPlayCueAndWait(OnbCues.permTrust);
+  }
+
+  Future<void> _refresh() async {
+    final s = await widget.bridge.getStatus();
+    if (!mounted) return;
+    setState(() => _status = s);
+  }
+
+  Future<void> _requestGroup(String group) async {
+    if (_requesting) return;
+    setState(() {
+      _requesting = true;
+      _warnText = null;
+    });
+    await widget.bridge.requestPermissionGroup(group);
+    await _refresh();
+    if (mounted) setState(() => _requesting = false);
+  }
+
+  Future<void> _handleNext() async {
+    if (_advancing) return;
+    final micOk = _status['mic_perm'] == true;
+    if (!micOk) {
+      setState(() => _warnText = OnbStrings.permNeedMic(widget.lang));
+      widget.onPlayCue(OnbCues.permMicNo, force: true);
+      await _requestGroup('mic');
+      if (_status['mic_perm'] != true) return;
+    }
+
+    setState(() {
+      _advancing = true;
+      _warnText = null;
+    });
+
+    // Strictly await perm_done completion before advancing to Step 3.
+    await widget.onPlayCueAndWait(OnbCues.permDone, force: true);
+    if (!mounted) return;
+    setState(() => _advancing = false);
+    widget.onNext();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final lang = widget.lang;
-    final micOk = _isGranted('mic_perm');
-    final missingAny = _kPermissionSpecs.any((p) => !_isGranted(p.statusKey));
+    final l = widget.lang;
     const palette = OnbPalettes.permissions;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        FrostedGlassContainer(
-          borderRadius: 20,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          accentColor: palette.accent,
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(OnbStrings.permTitle(lang), style: OnbType.cardTitle),
-                    const SizedBox(height: 2),
-                    Text(OnbStrings.permSub(lang), style: OnbType.label.copyWith(fontSize: 12.2, color: OnbColors.soft)),
-                  ],
-                ),
-              ),
-              if (missingAny)
-                GestureDetector(
-                  onTap: _requestAll,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(18),
-                      gradient: LinearGradient(
-                        colors: [
-                          palette.accent.withOpacity(0.35),
-                          palette.accentDeep.withOpacity(0.42),
-                        ],
-                      ),
-                      border: Border.all(color: palette.accentSoft.withOpacity(0.6)),
-                    ),
-                    child: Text(
-                      OnbStrings.allowAll(lang),
-                      style: OnbType.label.copyWith(color: OnbColors.white, fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-        for (final spec in _kPermissionSpecs) ...[
+    final micOk = _status['mic_perm'] == true;
+    final phoneOk = _status['contacts_perm'] == true &&
+        _status['call_phone_perm'] == true &&
+        _status['phone_perm'] == true;
+    final cameraOk = _status['camera_perm'] == true;
+    final notifOk = _status['notifications'] == true;
+    final locOk = _status['location_perm'] == true;
+    final anyMissing = !micOk || !phoneOk || !cameraOk || !notifOk || !locOk;
+
+    return SingleChildScrollView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
           Padding(
-            padding: const EdgeInsets.only(bottom: 9),
-            child: _StatusToggleCard(
-              icon: spec.icon,
-              title: lang == 'en' ? spec.titleEn : spec.titleHi,
-              subtitle: lang == 'en' ? spec.descEn : spec.descHi,
-              granted: _isGranted(spec.statusKey),
-              accentColor: palette.accent,
-              accentSoft: palette.accentSoft,
-              requiredBadge: spec.requiredPerm ? OnbStrings.requiredTag(lang) : null,
-              actionLabel: _isGranted(spec.statusKey) ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
-              onTap: () => _requestOne(spec.group),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(OnbStrings.permTitle(l), style: OnbType.cardTitle),
+                const SizedBox(height: 4),
+                Text(
+                  OnbStrings.permSub(l),
+                  style: OnbType.label.copyWith(color: OnbColors.muted),
+                ),
+              ],
             ),
           ),
+          const SizedBox(height: 12),
+
+          _PermissionGlassRow(
+            icon: Icons.mic_rounded,
+            title: OnbStrings.permMicTitle(l),
+            desc: OnbStrings.permMicDesc(l),
+            granted: micOk,
+            accentColor: palette.accentSoft,
+            tintColor: palette.glassTint,
+            badgeText: OnbStrings.requiredTag(l),
+            actionText:
+                micOk ? OnbStrings.allowedTag(l) : OnbStrings.tapToAllow(l),
+            onTap: () => _requestGroup('mic'),
+          ),
+          const SizedBox(height: 10),
+
+          _PermissionGlassRow(
+            icon: Icons.call_rounded,
+            title: OnbStrings.permPhoneTitle(l),
+            desc: OnbStrings.permPhoneDesc(l),
+            granted: phoneOk,
+            accentColor: palette.accentSoft,
+            tintColor: palette.glassTint,
+            actionText:
+                phoneOk ? OnbStrings.allowedTag(l) : OnbStrings.tapToAllow(l),
+            onTap: () => _requestGroup('phone'),
+          ),
+          const SizedBox(height: 10),
+
+          _PermissionGlassRow(
+            icon: Icons.camera_alt_rounded,
+            title: OnbStrings.permCameraTitle(l),
+            desc: OnbStrings.permCameraDesc(l),
+            granted: cameraOk,
+            accentColor: palette.accentSoft,
+            tintColor: palette.glassTint,
+            actionText:
+                cameraOk ? OnbStrings.allowedTag(l) : OnbStrings.tapToAllow(l),
+            onTap: () => _requestGroup('camera'),
+          ),
+          const SizedBox(height: 10),
+
+          _PermissionGlassRow(
+            icon: Icons.notifications_active_rounded,
+            title: OnbStrings.permNotifTitle(l),
+            desc: OnbStrings.permNotifDesc(l),
+            granted: notifOk,
+            accentColor: palette.accentSoft,
+            tintColor: palette.glassTint,
+            actionText:
+                notifOk ? OnbStrings.allowedTag(l) : OnbStrings.tapToAllow(l),
+            onTap: () => _requestGroup('notifications'),
+          ),
+          const SizedBox(height: 10),
+
+          _PermissionGlassRow(
+            icon: Icons.location_on_rounded,
+            title: OnbStrings.permLocTitle(l),
+            desc: OnbStrings.permLocDesc(l),
+            granted: locOk,
+            accentColor: palette.accentSoft,
+            tintColor: palette.glassTint,
+            badgeText: OnbStrings.optionalTag(l),
+            badgeIsOptional: true,
+            actionText:
+                locOk ? OnbStrings.allowedTag(l) : OnbStrings.tapToAllow(l),
+            onTap: () => _requestGroup('location'),
+          ),
+
+          if (_warnText != null) ...<Widget>[
+            const SizedBox(height: 10),
+            Text(
+              _warnText!,
+              textAlign: TextAlign.center,
+              style: OnbType.label.copyWith(color: OnbColors.coral),
+            ),
+          ],
+
+          const SizedBox(height: 14),
+
+          if (anyMissing) ...<Widget>[
+            GlassSecondaryPill(
+              label: OnbStrings.grantAllPerms(l),
+              icon: Icons.verified_user_rounded,
+              accentColor: palette.accentSoft,
+              onTap: _requesting ? null : () => _requestGroup('all'),
+            ),
+            const SizedBox(height: 10),
+          ],
+
+          GlowingGlassButton(
+            label: OnbStrings.continueCta(l),
+            palette: palette,
+            busy: _advancing,
+            trailingArrow: true,
+            onTap: _handleNext,
+          ),
         ],
-        const SizedBox(height: 10),
-        GlowingGlassButton(
-          label: OnbStrings.nextStep(lang),
-          enabled: micOk,
-          accentColor: palette.accent,
-          deepColor: palette.accentDeep,
-          icon: Icons.arrow_forward_rounded,
-          onTap: _handleNext,
-        ),
-      ],
+      ),
     );
   }
 }
 
-/// STEP 3: Background & System Control toggles + Restricted Settings guide (Amber Gold theme).
-class BackgroundAccessStep extends StatefulWidget {
-  const BackgroundAccessStep({
+// =============================================================================
+// STEP 3: Background & System Control Access (Chained access_say -> access_trust)
+// =============================================================================
+class _AccessStep extends StatefulWidget {
+  const _AccessStep({
     super.key,
     required this.bridge,
     required this.lang,
-    required this.playCue,
+    required this.onPlayCue,
+    required this.onPlayCueAndWait,
     required this.onFinish,
   });
 
   final SiyaBridge bridge;
   final String lang;
-  final CueTrigger playCue;
+  final void Function(OnbCueSpec cue, {bool force}) onPlayCue;
+  final Future<bool> Function(OnbCueSpec cue, {bool force}) onPlayCueAndWait;
   final VoidCallback onFinish;
 
   @override
-  State<BackgroundAccessStep> createState() => _BackgroundAccessStepState();
+  State<_AccessStep> createState() => _AccessStepState();
 }
 
-class _BackgroundAccessStepState extends State<BackgroundAccessStep>
-    with WidgetsBindingObserver {
-  Map<String, dynamic> _status = {};
-  bool _restrictedExpanded = false;
-  bool _trustPlayed = false;
+class _AccessStepState extends State<_AccessStep> with WidgetsBindingObserver {
+  Map<String, dynamic> _status = const <String, dynamic>{};
+  bool _showRestrictedGuide = false;
+  bool _finishing = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _refresh();
-    Future<void>.delayed(const Duration(milliseconds: 5800), () {
-      if (mounted && !_trustPlayed) {
-        _trustPlayed = true;
-        widget.playCue(OnbCues.accessTrust);
-      }
-    });
+    _runChainedVoice();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AccessStep oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.lang != widget.lang) {
+      _runChainedVoice();
+    }
   }
 
   @override
@@ -774,358 +763,372 @@ class _BackgroundAccessStepState extends State<BackgroundAccessStep>
     }
   }
 
-  Future<void> _refresh() async {
-    try {
-      final s = await widget.bridge.getStatus();
-      if (mounted) setState(() => _status = s);
-    } catch (_) {}
-  }
-
-  bool _flag(String k, {bool fallback = false}) {
-    final v = _status[k];
-    if (v is bool) return v;
-    return fallback;
-  }
-
-  void _toggleRestrictedGuide() {
-    final next = !_restrictedExpanded;
-    setState(() => _restrictedExpanded = next);
-    if (next) {
-      widget.playCue(OnbCues.restrictedHelp);
-    }
-  }
-
-  Future<void> _handleDone() async {
-    final hasBattery = _flag('has_battery_settings', fallback: true);
-    final batteryOk = _flag('battery_ok');
-    if (hasBattery && !batteryOk) {
-      widget.playCue(OnbCues.accessBattery);
-      return;
-    }
-    widget.playCue(OnbCues.accessDone);
-    await widget.bridge.markSetupDone();
-    await Future<void>.delayed(const Duration(milliseconds: 900));
-    if (mounted) widget.onFinish();
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
+  Future<void> _runChainedVoice() async {
+    final doneSay = await widget.onPlayCueAndWait(
+      OnbCues.accessSay,
+      force: true,
+    );
+    if (!mounted || !doneSay || _finishing) return;
+    await widget.onPlayCueAndWait(OnbCues.accessTrust);
+  }
+
+  Future<void> _refresh() async {
+    final s = await widget.bridge.getStatus();
+    if (!mounted) return;
+    setState(() => _status = s);
+  }
+
+  Future<void> _completeSetup() async {
+    if (_finishing) return;
+    setState(() => _finishing = true);
+
+    await widget.bridge.markSetupDone();
+    // Play "Bas! Sab ho gaya." completely before transitioning to Home screen.
+    await widget.onPlayCueAndWait(OnbCues.accessDone, force: true);
+    if (!mounted) return;
+    widget.onFinish();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final lang = widget.lang;
-    final hasBattery = _flag('has_battery_settings', fallback: true);
-    final batteryOk = _flag('battery_ok');
-    final overlayOk = _flag('overlay');
-    final notifAccessOk = _flag('notif_listener');
-    final accessOk = _flag('accessibility');
-    final assistantOk = _flag('default_assistant');
-    final canFinish = batteryOk || !hasBattery;
+    final l = widget.lang;
     const palette = OnbPalettes.access;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        FrostedGlassContainer(
-          borderRadius: 20,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          accentColor: palette.accent,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(OnbStrings.accessTitle(lang), style: OnbType.cardTitle),
-              const SizedBox(height: 2),
-              Text(OnbStrings.accessSub(lang), style: OnbType.label.copyWith(fontSize: 12.2, color: OnbColors.soft)),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-        if (hasBattery) ...[
-          _StatusToggleCard(
-            icon: Icons.battery_charging_full_rounded,
-            title: lang == 'en' ? 'Unrestricted Battery' : 'Battery Optimization Off',
-            subtitle: lang == 'en'
-                ? 'Keeps Siya alive for wake-word & reminders'
-                : 'Android background mein Siya ko band nahi karega',
-            granted: batteryOk,
-            accentColor: palette.accent,
-            accentSoft: palette.accentSoft,
-            requiredBadge: OnbStrings.requiredTag(lang),
-            actionLabel: batteryOk ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
-            onTap: widget.bridge.requestBatteryExemption,
-          ),
-          const SizedBox(height: 9),
-        ],
-        _StatusToggleCard(
-          icon: Icons.layers_rounded,
-          title: lang == 'en' ? 'Display Over Apps' : 'Display Over Other Apps',
-          subtitle: lang == 'en'
-              ? 'Floating voice orb & smart confirmation popups'
-              : 'Floating orb aur instant popups ke liye',
-          granted: overlayOk,
-          accentColor: palette.accent,
-          accentSoft: palette.accentSoft,
-          actionLabel: overlayOk ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
-          onTap: widget.bridge.openOverlaySettings,
-        ),
-        const SizedBox(height: 9),
-        _StatusToggleCard(
-          icon: Icons.notifications_active_rounded,
-          title: lang == 'en' ? 'Notification Access' : 'Notification Access',
-          subtitle: lang == 'en'
-              ? 'Read messages and announce calls hands-free'
-              : 'Messages sunane aur smart alerts ke liye',
-          granted: notifAccessOk,
-          accentColor: palette.accent,
-          accentSoft: palette.accentSoft,
-          actionLabel: notifAccessOk ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
-          onTap: widget.bridge.openNotificationAccess,
-        ),
-        const SizedBox(height: 9),
-        _StatusToggleCard(
-          icon: Icons.accessibility_new_rounded,
-          title: lang == 'en' ? 'Accessibility Control' : 'Accessibility Service',
-          subtitle: lang == 'en'
-              ? 'Tap, scroll, and control apps when you ask'
-              : 'Bolne par screen dekhne aur click/scroll karne ke liye',
-          granted: accessOk,
-          accentColor: palette.accent,
-          accentSoft: palette.accentSoft,
-          actionLabel: accessOk ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
-          onTap: widget.bridge.openAccessibility,
-        ),
-        const SizedBox(height: 8),
-        if (!accessOk)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: GestureDetector(
-              onTap: _toggleRestrictedGuide,
-              child: FrostedGlassContainer(
-                borderRadius: 16,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                accentColor: palette.accent,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      _restrictedExpanded ? Icons.expand_less_rounded : Icons.help_outline_rounded,
-                      size: 17,
-                      color: palette.accentSoft,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      OnbStrings.restrictedTitle(lang),
-                      style: OnbType.label.copyWith(color: palette.accentSoft, fontSize: 13),
-                    ),
-                  ],
+    final batteryOk = _status['battery_ok'] == true;
+    final overlayOk = _status['overlay'] == true;
+    final notifAccessOk = _status['notif_listener'] == true;
+    final accessOk = _status['accessibility'] == true;
+    final assistantOk = _status['default_assistant'] == true;
+
+    return SingleChildScrollView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(OnbStrings.accessTitle(l), style: OnbType.cardTitle),
+                const SizedBox(height: 4),
+                Text(
+                  OnbStrings.accessSub(l),
+                  style: OnbType.label.copyWith(color: OnbColors.muted),
                 ),
-              ),
+              ],
             ),
           ),
-        AnimatedCrossFade(
-          duration: const Duration(milliseconds: 260),
-          crossFadeState: _restrictedExpanded && !accessOk
-              ? CrossFadeState.showSecond
-              : CrossFadeState.showFirst,
-          firstChild: const SizedBox.shrink(),
-          secondChild: Padding(
-            padding: const EdgeInsets.only(top: 8, bottom: 10),
+          const SizedBox(height: 12),
+
+          _PermissionGlassRow(
+            icon: Icons.battery_charging_full_rounded,
+            title: OnbStrings.accBatteryTitle(l),
+            desc: OnbStrings.accBatteryDesc(l),
+            granted: batteryOk,
+            accentColor: palette.accentSoft,
+            tintColor: palette.glassTint,
+            badgeText: OnbStrings.requiredTag(l),
+            actionText:
+                batteryOk ? OnbStrings.allowedTag(l) : OnbStrings.tapToAllow(l),
+            onTap: () async {
+              if (!batteryOk) {
+                widget.onPlayCue(OnbCues.accessBattery, force: true);
+              }
+              await widget.bridge.requestBatteryExemption();
+            },
+          ),
+          const SizedBox(height: 10),
+
+          _PermissionGlassRow(
+            icon: Icons.layers_rounded,
+            title: OnbStrings.accOverlayTitle(l),
+            desc: OnbStrings.accOverlayDesc(l),
+            granted: overlayOk,
+            accentColor: palette.accentSoft,
+            tintColor: palette.glassTint,
+            actionText:
+                overlayOk ? OnbStrings.allowedTag(l) : OnbStrings.tapToAllow(l),
+            onTap: widget.bridge.openOverlaySettings,
+          ),
+          const SizedBox(height: 10),
+
+          _PermissionGlassRow(
+            icon: Icons.mark_chat_read_rounded,
+            title: OnbStrings.accNotifTitle(l),
+            desc: OnbStrings.accNotifDesc(l),
+            granted: notifAccessOk,
+            accentColor: palette.accentSoft,
+            tintColor: palette.glassTint,
+            actionText: notifAccessOk
+                ? OnbStrings.allowedTag(l)
+                : OnbStrings.tapToAllow(l),
+            onTap: widget.bridge.openNotificationAccess,
+          ),
+          const SizedBox(height: 10),
+
+          _PermissionGlassRow(
+            icon: Icons.accessibility_new_rounded,
+            title: OnbStrings.accAccessTitle(l),
+            desc: OnbStrings.accAccessDesc(l),
+            granted: accessOk,
+            accentColor: palette.accentSoft,
+            tintColor: palette.glassTint,
+            actionText:
+                accessOk ? OnbStrings.allowedTag(l) : OnbStrings.tapToAllow(l),
+            onTap: widget.bridge.openAccessibility,
+          ),
+          const SizedBox(height: 10),
+
+          // Restricted settings expandable glass helper (Android 13-15 sideload)
+          GestureDetector(
+            onTap: () {
+              setState(() => _showRestrictedGuide = !_showRestrictedGuide);
+              if (_showRestrictedGuide) {
+                widget.onPlayCue(OnbCues.restrictedHelp, force: true);
+              }
+            },
             child: FrostedGlassContainer(
-              borderRadius: 20,
-              padding: const EdgeInsets.all(15),
-              accentColor: palette.accent,
-              highlighted: true,
+              accentColor: OnbColors.gold,
+              tintColor: OnbColors.gold.withOpacity(0.10),
+              borderRadius: 16,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              showGlow: false,
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _NumberedGuideRow(
-                    numText: '1',
-                    text: lang == 'en' ? 'Tap "Open App info" below' : 'Neeche "App info kholo" par tap karo',
-                    accentColor: palette.accentSoft,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      const Icon(
+                        Icons.help_outline_rounded,
+                        size: 17,
+                        color: OnbColors.gold,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          OnbStrings.restrictedTitle(l),
+                          style: OnbType.label.copyWith(color: OnbColors.gold),
+                        ),
+                      ),
+                      Icon(
+                        _showRestrictedGuide
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        color: OnbColors.gold,
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 7),
-                  _NumberedGuideRow(
-                    numText: '2',
-                    text: lang == 'en'
-                        ? 'Tap the 3 dots (⋮) in the top right corner'
-                        : 'Upar right corner mein 3 dots (⋮) dabao',
-                    accentColor: palette.accentSoft,
-                  ),
-                  const SizedBox(height: 7),
-                  _NumberedGuideRow(
-                    numText: '3',
-                    text: lang == 'en'
-                        ? 'Select "Allow restricted settings"'
-                        : '"Allow restricted settings" par tap karo',
-                    accentColor: palette.accentSoft,
-                  ),
-                  const SizedBox(height: 7),
-                  _NumberedGuideRow(
-                    numText: '4',
-                    text: lang == 'en'
-                        ? 'Return here & turn on Siya Accessibility'
-                        : 'Wapas aakar Siya Accessibility ON kar do',
-                    accentColor: palette.accentSoft,
-                  ),
-                  const SizedBox(height: 12),
-                  _SecondaryGlassButton(
-                    label: OnbStrings.openAppInfo(lang),
-                    accentColor: palette.accentSoft,
-                    icon: Icons.settings_applications_rounded,
-                    onTap: widget.bridge.openAppInfo,
-                  ),
+                  if (_showRestrictedGuide) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text(
+                      OnbStrings.restrictedBody(l),
+                      style: OnbType.label.copyWith(
+                        color: OnbColors.soft,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    GlassSecondaryPill(
+                      label: OnbStrings.openAppInfo(l),
+                      icon: Icons.settings_applications_rounded,
+                      accentColor: OnbColors.gold,
+                      compact: true,
+                      onTap: widget.bridge.openAppInfo,
+                    ),
+                  ],
                 ],
               ),
             ),
           ),
-        ),
-        const SizedBox(height: 9),
-        _StatusToggleCard(
-          icon: Icons.assistant_rounded,
-          title: lang == 'en' ? 'Default Digital Assistant' : 'Default Assistant',
-          subtitle: lang == 'en'
-              ? 'Launch Siya cleanly from side-button or swipe gesture'
-              : 'Power/Home hold se turant Siya kholne ke liye',
-          granted: assistantOk,
-          accentColor: palette.accent,
-          accentSoft: palette.accentSoft,
-          actionLabel: assistantOk ? OnbStrings.allowedTag(lang) : OnbStrings.tapToAllow(lang),
-          onTap: widget.bridge.setDefaultAssistant,
-        ),
-        const SizedBox(height: 16),
-        GlowingGlassButton(
-          label: OnbStrings.finishSetup(lang),
-          enabled: canFinish,
-          accentColor: palette.accent,
-          deepColor: palette.accentDeep,
-          icon: Icons.check_rounded,
-          onTap: _handleDone,
-        ),
-      ],
+          const SizedBox(height: 10),
+
+          _PermissionGlassRow(
+            icon: Icons.assistant_rounded,
+            title: OnbStrings.accAssistantTitle(l),
+            desc: OnbStrings.accAssistantDesc(l),
+            granted: assistantOk,
+            accentColor: palette.accentSoft,
+            tintColor: palette.glassTint,
+            badgeText: OnbStrings.optionalTag(l),
+            badgeIsOptional: true,
+            actionText: assistantOk
+                ? OnbStrings.allowedTag(l)
+                : OnbStrings.tapToAllow(l),
+            onTap: widget.bridge.setDefaultAssistant,
+          ),
+
+          const SizedBox(height: 16),
+
+          GlowingGlassButton(
+            label: OnbStrings.finishSetup(l),
+            palette: palette,
+            busy: _finishing,
+            icon: Icons.check_circle_outline_rounded,
+            onTap: _completeSetup,
+          ),
+        ],
+      ),
     );
   }
 }
 
-class _StatusToggleCard extends StatelessWidget {
-  const _StatusToggleCard({
+class _PermissionGlassRow extends StatelessWidget {
+  const _PermissionGlassRow({
     required this.icon,
     required this.title,
-    required this.subtitle,
+    required this.desc,
     required this.granted,
     required this.accentColor,
-    required this.accentSoft,
-    required this.actionLabel,
+    required this.tintColor,
+    required this.actionText,
     required this.onTap,
-    this.requiredBadge,
+    this.badgeText,
+    this.badgeIsOptional = false,
   });
 
   final IconData icon;
   final String title;
-  final String subtitle;
+  final String desc;
   final bool granted;
   final Color accentColor;
-  final Color accentSoft;
-  final String actionLabel;
+  final Color tintColor;
+  final String actionText;
   final VoidCallback onTap;
-  final String? requiredBadge;
+  final String? badgeText;
+  final bool badgeIsOptional;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: FrostedGlassContainer(
-        borderRadius: 20,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-        accentColor: accentColor,
-        highlighted: granted,
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: granted ? accentColor.withOpacity(0.28) : Colors.white.withOpacity(0.08),
-                border: Border.all(
-                  color: granted ? accentSoft.withOpacity(0.75) : Colors.white.withOpacity(0.22),
-                  width: 1.1,
+    final borderAccent = granted ? OnbColors.mint : accentColor;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: FrostedGlassContainer(
+          accentColor: borderAccent,
+          tintColor: granted
+              ? OnbColors.mint.withOpacity(0.10)
+              : tintColor,
+          borderRadius: 18,
+          blurSigma: 14,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          showGlow: false,
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: (granted ? OnbColors.mint : accentColor)
+                      .withOpacity(0.16),
+                  border: Border.all(
+                    color: (granted ? OnbColors.mint : accentColor)
+                        .withOpacity(0.45),
+                  ),
+                ),
+                child: Icon(
+                  granted ? Icons.check_rounded : icon,
+                  size: 19,
+                  color: granted ? OnbColors.mint : OnbColors.white,
                 ),
               ),
-              child: Icon(
-                granted ? Icons.check_rounded : icon,
-                color: granted ? accentSoft : OnbColors.white,
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: OnbType.cardTitle.copyWith(fontSize: 15.5),
-                        ),
-                      ),
-                      if (requiredBadge != null && !granted) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(8),
-                            color: OnbColors.pending.withOpacity(0.20),
-                            border: Border.all(color: OnbColors.pending.withOpacity(0.65)),
-                          ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Flexible(
                           child: Text(
-                            requiredBadge!,
-                            style: OnbType.label.copyWith(
-                              fontSize: 10,
+                            title,
+                            style: OnbType.body.copyWith(
                               fontWeight: FontWeight.w700,
-                              color: OnbColors.pending,
+                              color: OnbColors.white,
                             ),
                           ),
                         ),
+                        if (badgeText != null && !granted) ...<Widget>[
+                          const SizedBox(width: 7),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(999),
+                              color: (badgeIsOptional
+                                      ? Colors.white
+                                      : OnbColors.pending)
+                                  .withOpacity(badgeIsOptional ? 0.10 : 0.20),
+                              border: Border.all(
+                                color: (badgeIsOptional
+                                        ? Colors.white
+                                        : OnbColors.pending)
+                                    .withOpacity(badgeIsOptional ? 0.25 : 0.65),
+                              ),
+                            ),
+                            child: Text(
+                              badgeText!,
+                              style: TextStyle(
+                                fontSize: 9.8,
+                                fontWeight: FontWeight.w700,
+                                color: badgeIsOptional
+                                    ? OnbColors.muted
+                                    : OnbColors.pending,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: OnbType.label.copyWith(fontSize: 12.5, color: OnbColors.muted),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14),
-                color: granted ? accentColor.withOpacity(0.22) : Colors.white.withOpacity(0.10),
-                border: Border.all(
-                  color: granted ? accentSoft.withOpacity(0.6) : Colors.white.withOpacity(0.26),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      desc,
+                      style: OnbType.label.copyWith(
+                        fontSize: 12.2,
+                        color: OnbColors.muted,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              child: Text(
-                actionLabel,
-                style: OnbType.label.copyWith(
-                  fontSize: 12,
-                  color: granted ? accentSoft : OnbColors.white,
-                  fontWeight: FontWeight.w700,
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(999),
+                  color: (granted ? OnbColors.mint : accentColor)
+                      .withOpacity(0.14),
+                  border: Border.all(
+                    color: (granted ? OnbColors.mint : accentColor)
+                        .withOpacity(0.50),
+                  ),
+                ),
+                child: Text(
+                  actionText,
+                  style: TextStyle(
+                    fontSize: 11.2,
+                    fontWeight: FontWeight.w700,
+                    color: granted ? OnbColors.mint : OnbColors.white,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

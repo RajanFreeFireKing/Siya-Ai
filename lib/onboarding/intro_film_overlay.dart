@@ -1,34 +1,77 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 
 import '../bridge/siya_bridge.dart';
 import 'hud_animated_text.dart';
 import 'onboarding_theme.dart';
-import 'voice_orb_backdrop.dart';
 
-class _CapabilitySpec {
-  const _CapabilitySpec(this.icon, this.labelHi, this.labelEn, this.color);
-  final IconData icon;
-  final String labelHi;
-  final String labelEn;
-  final Color color;
+class _FilmParticle {
+  const _FilmParticle({
+    required this.angle,
+    required this.ring,
+    required this.radiusFrac,
+    required this.phase,
+    required this.size,
+    required this.isGold,
+  });
+
+  final double angle;
+  final int ring;
+  final double radiusFrac;
+  final double phase;
+  final double size;
+  final bool isGold;
 }
 
-const List<_CapabilitySpec> _kCapabilities = [
-  _CapabilitySpec(Icons.call_rounded, 'Calls', 'Calls', Color(0xFF38BDF8)),
-  _CapabilitySpec(Icons.chat_bubble_rounded, 'Messages', 'Messages', Color(0xFF818CF8)),
-  _CapabilitySpec(Icons.apps_rounded, 'Apps', 'Apps', Color(0xFF2DD4BF)),
-  _CapabilitySpec(Icons.location_on_rounded, 'Maps', 'Maps', Color(0xFFFBBF24)),
-  _CapabilitySpec(Icons.camera_alt_rounded, 'Vision', 'Vision', Color(0xFFF472B6)),
-  _CapabilitySpec(Icons.notifications_active_rounded, 'Alerts', 'Alerts', Color(0xFF60A5FA)),
-  _CapabilitySpec(Icons.phone_android_rounded, 'Screen', 'Screen', Color(0xFFA78BFA)),
+List<_FilmParticle> _buildFilmParticles() {
+  final rng = math.Random(4242);
+  final list = <_FilmParticle>[];
+  // 5 rings matching Maya G9.a wake times: 4.0, 4.6, 5.2, 5.8, 6.4s
+  const counts = <int>[10, 14, 18, 22, 26];
+  const radii = <double>[0.24, 0.42, 0.60, 0.78, 0.96];
+  for (int r = 0; r < counts.length; r++) {
+    final c = counts[r];
+    for (int i = 0; i < c; i++) {
+      final frac = i / c + (rng.nextDouble() - 0.5) * 0.025;
+      list.add(
+        _FilmParticle(
+          angle: frac * math.pi * 2,
+          ring: r,
+          radiusFrac: radii[r] + (rng.nextDouble() - 0.5) * 0.05,
+          phase: rng.nextDouble() * math.pi * 2,
+          size: r <= 1 ? 2.4 + rng.nextDouble() * 0.8 : 1.5 + rng.nextDouble() * 0.8,
+          isGold: (r == 0 && i % 3 == 0) || (r == 1 && i % 5 == 0),
+        ),
+      );
+    }
+  }
+  return List<_FilmParticle>.unmodifiable(list);
+}
+
+final List<_FilmParticle> _filmParticles = _buildFilmParticles();
+
+/// Maya `G9.a`: 5 constellation ring wake timestamps (ms)
+const List<int> _kRingWakeMs = <int>[4000, 4600, 5200, 5800, 6400];
+
+/// Maya `G9.b`: 7 capability icon pop timestamps (ms)
+const List<int> _kCapPopMs = <int>[12600, 13600, 14600, 15600, 16600, 17600, 18600];
+
+const List<IconData> _kCapIcons = <IconData>[
+  Icons.call_rounded,
+  Icons.chat_rounded,
+  Icons.play_arrow_rounded,
+  Icons.alarm_rounded,
+  Icons.touch_app_rounded,
+  Icons.music_note_rounded,
+  Icons.notifications_active_rounded,
 ];
 
-/// Full 30-second audio-synced celestial Intro Film with frosted Glassmorphism HUD & SIYA emblem.
+/// Fullscreen celestial Intro Film synced strictly to `MediaPlayer.currentPositionMs`
+/// and gated by `intro_film_done` before revealing the final CTA pill.
 class IntroFilmOverlay extends StatefulWidget {
   const IntroFilmOverlay({
     super.key,
@@ -36,16 +79,16 @@ class IntroFilmOverlay extends StatefulWidget {
     required this.lang,
     required this.muted,
     required this.onLangChanged,
-    required this.onMuteToggled,
-    required this.onFinished,
+    required this.onToggleMute,
+    required this.onBeginSetup,
   });
 
   final SiyaBridge bridge;
   final String lang;
   final bool muted;
   final ValueChanged<String> onLangChanged;
-  final VoidCallback onMuteToggled;
-  final VoidCallback onFinished;
+  final VoidCallback onToggleMute;
+  final VoidCallback onBeginSetup;
 
   @override
   State<IntroFilmOverlay> createState() => _IntroFilmOverlayState();
@@ -54,31 +97,105 @@ class IntroFilmOverlay extends StatefulWidget {
 class _IntroFilmOverlayState extends State<IntroFilmOverlay>
     with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
-  Duration? _lastTick;
+  final Stopwatch _watch = Stopwatch();
+  StreamSubscription<Map<String, dynamic>>? _audioSub;
 
   bool _started = false;
-  bool _exiting = false;
-  double _idleSec = 0.0;
-  double _filmSec = 0.0;
-  double _syncAccum = 0.0;
-  bool _syncInFlight = false;
+  bool _audioStartedConfirmed = false;
+  bool _audioCompleted = false;
+  bool _finishingOut = false;
 
-  int _activeLine = 0;
+  int _hwPosMs = 0;
+  int _hwAnchorWatchMs = 0;
+  int _filmDurMs = 29000;
+  double _smoothSec = 0.0;
 
   @override
   void initState() {
     super.initState();
     widget.bridge.prepareIntroAudio(widget.lang);
-    widget.bridge.setIntroMuted(widget.muted);
-    _ticker = createTicker(_onTick)..start();
+    _watch.start();
+
+    _audioSub = widget.bridge.onboardingAudioEvents.stream.listen(
+      _handleAudioEvent,
+    );
+
+    _ticker = createTicker((Duration _) {
+      if (!mounted) return;
+      final nowMs = _watch.elapsedMilliseconds;
+      if (!_started) {
+        setState(() => _smoothSec = nowMs / 1000.0);
+        return;
+      }
+
+      if (_audioStartedConfirmed) {
+        if (_audioCompleted) {
+          // Gently keep advancing visual time past audio end for title hold
+          final adv = _hwPosMs + (nowMs - _hwAnchorWatchMs);
+          setState(() => _smoothSec = adv / 1000.0);
+        } else {
+          // 60/120fps interpolation clamped closely to last MediaPlayer hardware tick
+          final delta = (nowMs - _hwAnchorWatchMs).clamp(0, 90);
+          setState(() => _smoothSec = (_hwPosMs + delta) / 1000.0);
+        }
+      } else {
+        // Pre-start buffer / fallback if MediaPlayer failed to open on an exotic ROM
+        final sinceTap = nowMs - _hwAnchorWatchMs;
+        if (sinceTap > 1600) {
+          final fallbackPos = sinceTap - 1600;
+          if (fallbackPos >= 27500 && !_audioCompleted) {
+            _audioCompleted = true;
+          }
+          setState(() => _smoothSec = fallbackPos / 1000.0);
+        } else {
+          setState(() {});
+        }
+      }
+    })
+      ..start();
+  }
+
+  void _handleAudioEvent(Map<String, dynamic> ev) {
+    if (!mounted) return;
+    final event = ev['event'] as String?;
+    switch (event) {
+      case 'intro_started':
+        _audioStartedConfirmed = true;
+        _audioCompleted = false;
+        _hwPosMs = 0;
+        _hwAnchorWatchMs = _watch.elapsedMilliseconds;
+        final d = (ev['durationMs'] as num?)?.toInt();
+        if (d != null && d > 1000) _filmDurMs = d;
+        setState(() {});
+        break;
+      case 'intro_pos':
+        _audioStartedConfirmed = true;
+        final p = (ev['positionMs'] as num?)?.toInt() ?? _hwPosMs;
+        final d = (ev['durationMs'] as num?)?.toInt();
+        if (d != null && d > 1000) _filmDurMs = d;
+        if (p >= _hwPosMs || (_hwPosMs - p).abs() > 350) {
+          _hwPosMs = p;
+          _hwAnchorWatchMs = _watch.elapsedMilliseconds;
+        }
+        if (ev['completed'] == true) {
+          _audioCompleted = true;
+        }
+        break;
+      case 'intro_film_done':
+        _audioStartedConfirmed = true;
+        _audioCompleted = true;
+        if (_hwPosMs < _filmDurMs) {
+          _hwPosMs = _filmDurMs;
+          _hwAnchorWatchMs = _watch.elapsedMilliseconds;
+        }
+        setState(() {});
+        break;
+    }
   }
 
   @override
   void didUpdateWidget(covariant IntroFilmOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.muted != widget.muted) {
-      widget.bridge.setIntroMuted(widget.muted);
-    }
     if (oldWidget.lang != widget.lang) {
       if (_started) {
         widget.bridge.switchIntroLanguage(widget.lang);
@@ -88,191 +205,131 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
     }
   }
 
-  void _onTick(Duration elapsed) {
-    final prev = _lastTick;
-    _lastTick = elapsed;
-    final dt = prev == null
-        ? 0.016
-        : ((elapsed - prev).inMicroseconds / 1000000.0).clamp(0.0, 0.05);
-
-    _idleSec += dt;
-    if (_started) {
-      _filmSec += dt;
-      _syncAccum += dt;
-      if (_syncAccum >= 0.22 && _filmSec < 31.0 && !_syncInFlight && !_exiting) {
-        _syncAccum = 0.0;
-        _syncAudioClock();
-      }
-      _updateLineIndex();
-    }
-
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _syncAudioClock() async {
-    _syncInFlight = true;
-    try {
-      final posMs = await widget.bridge.getIntroPositionMs();
-      if (!mounted || !_started || _exiting) return;
-      final audioSec = posMs / 1000.0;
-      if (audioSec > 0.05 && audioSec < 30.2 && (audioSec - _filmSec).abs() > 0.06) {
-        _filmSec = audioSec;
-      }
-    } catch (_) {}
-    _syncInFlight = false;
-  }
-
-  void _updateLineIndex() {
-    final t = _filmSec;
-    int nextLine;
-    if (t >= 25.3) {
-      nextLine = 4;
-    } else if (t >= 18.6 && t < 23.6) {
-      nextLine = 3;
-    } else if (t >= 12.0 && t < 17.6) {
-      nextLine = 2;
-    } else if (t >= 2.0 && t < 11.4) {
-      nextLine = 1;
-    } else {
-      nextLine = 0;
-    }
-    if (nextLine != _activeLine) {
-      _activeLine = nextLine;
-    }
-  }
-
-  Future<void> _handleTouchStart() async {
-    if (_started || _exiting) return;
-    HapticFeedback.mediumImpact();
-    setState(() {
-      _started = true;
-      _filmSec = 0.0;
-      _activeLine = 0;
-    });
-    await widget.bridge.markIntroStarted();
-    await widget.bridge.setIntroMuted(widget.muted);
-    await widget.bridge.startIntroAudio(widget.lang);
-  }
-
-  Future<void> _handleBeginPressed() async {
-    if (_exiting) return;
-    setState(() => _exiting = true);
-    HapticFeedback.lightImpact();
-    await widget.bridge.finishIntroAudio();
-    await widget.bridge.markIntroSeen();
-    if (mounted) widget.onFinished();
-  }
-
   @override
   void dispose() {
+    _audioSub?.cancel();
     _ticker.dispose();
+    _watch.stop();
     super.dispose();
   }
 
-  double _smoothStep(double a, double b, double x) {
-    final t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
+  void _handleOrbTap() {
+    if (_started) return;
+    setState(() {
+      _started = true;
+      _audioStartedConfirmed = false;
+      _audioCompleted = false;
+      _hwPosMs = 0;
+      _hwAnchorWatchMs = _watch.elapsedMilliseconds;
+      _smoothSec = 0.0;
+    });
+    widget.bridge.markIntroStarted();
+    widget.bridge.startIntroAudio(widget.lang);
+  }
+
+  void _handleFinishFilm() {
+    if (_finishingOut || !_audioCompleted) return;
+    _finishingOut = true;
+    widget.bridge.finishIntroAudio();
+    widget.bridge.markIntroSeen();
+    widget.onBeginSetup();
   }
 
   @override
   Widget build(BuildContext context) {
     const palette = OnbPalettes.film;
     final media = MediaQuery.of(context);
-    final w = media.size.width;
-    final h = media.size.height;
-    final cx = w * 0.5;
-    final cy = (h >= w ? 0.36 : 0.34) * h;
-    final bigR = math.min(w * 0.45, (h * 0.34) / 0.82);
+    final size = media.size;
+    final topPad = media.padding.top;
+    final botPad = media.padding.bottom;
 
-    var shakeX = 0.0;
-    var shakeY = 0.0;
-    if (_started && _filmSec >= 12.0 && _filmSec <= 12.8) {
-      final dtDrop = _filmSec - 12.0;
-      final amp = 6.0 * math.exp(-dtDrop * 6.5);
-      shakeX = amp * math.sin(dtDrop * 58.0);
-      shakeY = amp * math.cos(dtDrop * 47.0);
-    }
-
-    final capRadius = math.min(w * 0.34, h * 0.21);
-    final collapseT = _started ? _smoothStep(18.6, 22.8, _filmSec) : 0.0;
-    final brandAppear =
-        _started ? Curves.easeOutCubic.transform(_smoothStep(23.9, 25.0, _filmSec)) : 0.0;
-    final ctaAppear =
-        _started ? Curves.easeOutCubic.transform(_smoothStep(26.7, 27.6, _filmSec)) : 0.0;
+    final int filmMs = (_smoothSec * 1000).round();
+    final bool titleVisible = _started && _smoothSec >= 23.5;
+    final bool ctaUnlocked =
+        _started && _audioCompleted && _smoothSec >= 25.0;
 
     return Stack(
       fit: StackFit.expand,
-      children: [
-        // Stage canvas + damped impact shake
-        Transform.translate(
-          offset: Offset(shakeX, shakeY),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              CustomPaint(
-                painter: _IntroChoreographyPainter(
-                  started: _started,
-                  idleSec: _idleSec,
-                  filmSec: _filmSec,
-                  center: Offset(cx, cy),
-                  bigR: bigR,
-                  capRadius: capRadius,
-                  collapseT: collapseT,
-                  palette: palette,
-                ),
-                child: const SizedBox.expand(),
-              ),
-              if (_started && _filmSec >= 12.2 && _filmSec <= 22.95)
-                ..._buildCapabilityIcons(cx, cy, capRadius, collapseT),
-            ],
+      children: <Widget>[
+        // Custom celestial constellation + impact waves + bloom halo + blue orb
+        RepaintBoundary(
+          child: CustomPaint(
+            painter: _FilmConstellationPainter(
+              palette: palette,
+              started: _started,
+              timeSec: _smoothSec,
+              idleSec: _watch.elapsedMilliseconds / 1000.0,
+            ),
+            size: Size.infinite,
           ),
         ),
 
-        // Full-screen tap capture before intro starts
+        // Full-screen tap catcher during pre-touch stage
         if (!_started)
           Positioned.fill(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: _handleTouchStart,
+              onTap: _handleOrbTap,
               child: const SizedBox.expand(),
             ),
           ),
 
-        // Pre-touch prompt frosted glass pill ("Roshni ko chhuo")
+        // 7 Capability Glass Icons orbiting constellation center (12.6s .. 23.4s)
+        if (_started && _smoothSec >= 12.4 && _smoothSec <= 23.5)
+          _CapabilityRingLayer(
+            lang: widget.lang,
+            filmMs: filmMs,
+            smoothSec: _smoothSec,
+            palette: palette,
+            screenSize: size,
+          ),
+
+        // Minimal Top-Right Controls ONLY (Zero Skip/Chhodo button!)
+        Positioned(
+          top: topPad + 12,
+          right: 18,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              GlassLangPill(
+                lang: widget.lang,
+                onChanged: widget.onLangChanged,
+                accentColor: palette.accentSoft,
+              ),
+              const SizedBox(width: 10),
+              GlassMuteIconButton(
+                muted: widget.muted,
+                onTap: widget.onToggleMute,
+                accentColor: palette.accentSoft,
+              ),
+            ],
+          ),
+        ),
+
+        // Pre-touch prompt floating openly below orb (no dark box)
         if (!_started)
           Positioned(
-            left: 36,
-            right: 36,
-            top: cy + bigR * 0.45,
+            left: 28,
+            right: 28,
+            top: size.height * 0.59,
             child: IgnorePointer(
-              child: AnimatedOpacity(
-                opacity: 0.78 + 0.22 * math.sin(_idleSec * 2.2),
-                duration: Duration.zero,
-                child: Center(
-                  child: FrostedGlassContainer(
-                    borderRadius: 24,
-                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-                    accentColor: palette.accent,
-                    highlighted: true,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          OnbStrings.touchPrompt(widget.lang),
-                          textAlign: TextAlign.center,
-                          style: OnbType.hudStatement.copyWith(
-                            fontSize: 22,
-                            letterSpacing: 1.0,
-                            color: palette.accentSoft,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          OnbStrings.touchSub(widget.lang),
-                          textAlign: TextAlign.center,
-                          style: OnbType.label.copyWith(color: OnbColors.soft),
-                        ),
-                      ],
+              child: Center(
+                child: Opacity(
+                  opacity: (0.72 +
+                          0.28 *
+                              math.sin(
+                                  (_watch.elapsedMilliseconds / 1000.0) * 2.2))
+                      .clamp(0.0, 1.0),
+                  child: Text(
+                    OnbStrings.touchPrompt(widget.lang),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontFamily: OnbType.displayFamily,
+                      fontSize: 27,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.4,
+                      color: Color(0xFFD6EAFF),
+                      shadows: OnbType.openTextShadows,
                     ),
                   ),
                 ),
@@ -280,559 +337,566 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
             ),
           ),
 
-        // Stylish Futuristic SIYA Glass Emblem Reveal (24.0s+)
-        if (_started && brandAppear > 0.01)
-          Positioned(
-            left: 24,
-            right: 24,
-            top: cy + bigR * 0.34,
-            child: IgnorePointer(
-              child: Opacity(
-                opacity: brandAppear,
-                child: Transform.translate(
-                  offset: Offset(0, 18.0 * (1.0 - brandAppear)),
-                  child: _SiyaFuturisticEmblem(timeSec: _filmSec),
-                ),
-              ),
-            ),
-          ),
+        // Active Voice Captions floating openly near bottom (NO bulky dark boxes!)
+        if (_started && !titleVisible)
+          _buildTimedFilmCaption(filmMs, size, botPad, palette),
 
-        // Frosted Glass Caption Pill for Film Lines 1..4
-        if (_started && _activeLine != 0)
-          Positioned(
-            left: 20,
-            right: 20,
-            bottom: media.padding.bottom + (ctaAppear > 0.05 ? 114 : 46),
-            child: IgnorePointer(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 400),
-                child: _buildLineWidget(_activeLine, palette),
-              ),
-            ),
-          ),
+        // Final Title Reveal ("S I Y A" + "Tumhari AI. Tumhari awaaz." + glowing CTA pill)
+        if (titleVisible)
+          _buildTitleRevealOverlay(size, botPad, palette, ctaUnlocked),
 
-        // Primary Glowing Glass-Gradient CTA ("Chalo, shuru karte hain")
-        if (_started && ctaAppear > 0.01)
-          Positioned(
-            left: 28,
-            right: 28,
-            bottom: media.padding.bottom + 34,
-            child: Opacity(
-              opacity: ctaAppear,
-              child: Transform.translate(
-                offset: Offset(0, 24.0 * (1.0 - ctaAppear)),
-                child: GlowingGlassButton(
-                  label: OnbStrings.filmCta(widget.lang),
-                  accentColor: palette.accent,
-                  deepColor: palette.accentDeep,
-                  pulse: 0.5 + 0.5 * math.sin(_filmSec * 2.8),
-                  icon: Icons.arrow_forward_rounded,
-                  onTap: _handleBeginPressed,
-                ),
-              ),
-            ),
-          ),
-
-        // Top HUD Controls (Mute glass circle + HI/EN glass pill — zero Skip button)
+        // Bottom 4-Dot Stepper (active dot 0 in gold, matching Maya layout)
         Positioned(
-          top: media.padding.top + 10,
-          left: 16,
-          right: 16,
-          child: Row(
-            children: [
-              GlassIconPillButton(
-                icon: widget.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                iconColor: widget.muted ? OnbColors.muted : OnbColors.white,
-                accentColor: palette.accent,
-                onTap: widget.onMuteToggled,
-              ),
-              const Spacer(),
-              GlassLanguagePill(
-                lang: widget.lang,
-                accentColor: palette.accent,
-                onChanged: widget.onLangChanged,
-              ),
-            ],
+          left: 0,
+          right: 0,
+          bottom: botPad + 20,
+          child: Center(
+            child: OrbStepperBar(
+              currentIndex: 0,
+              accentColor: palette.accentSoft,
+            ),
           ),
         ),
       ],
     );
   }
 
-  List<Widget> _buildCapabilityIcons(
-    double cx,
-    double cy,
-    double capRadius,
-    double collapseT,
+  Widget _buildTimedFilmCaption(
+    int filmMs,
+    Size size,
+    double botPad,
+    OnbStagePalette palette,
   ) {
-    final collapseEase = Curves.easeInCubic.transform(collapseT);
-    final spiralAngle = collapseT * collapseT * 2.6;
-    final currentRadius = capRadius * (1.0 - collapseEase);
-    final widgets = <Widget>[];
+    String? keyId;
+    String? text;
+    int startMs = 0;
+    int durMs = 2400;
+    double fadeOpacity = 1.0;
 
-    for (var i = 0; i < _kCapabilities.length; i++) {
-      final spec = _kCapabilities[i];
-      final popStart = 12.22 + i * 0.22;
-      final popRaw = ((_filmSec - popStart) / 0.65).clamp(0.0, 1.0);
-      if (popRaw <= 0.0) continue;
+    if (filmMs >= 1450 && filmMs <= 4650) {
+      keyId = 'line1_${widget.lang}';
+      text = OnbStrings.filmLine1(widget.lang);
+      startMs = 1500;
+      durMs = 2500;
+      if (filmMs > 4100) {
+        fadeOpacity = ((4650 - filmMs) / 550.0).clamp(0.0, 1.0);
+      }
+    } else if (filmMs >= 6750 && filmMs <= 10650) {
+      keyId = 'line2_${widget.lang}';
+      text = OnbStrings.filmLine2(widget.lang);
+      startMs = 6800;
+      durMs = 2900;
+      if (filmMs > 10050) {
+        fadeOpacity = ((10650 - filmMs) / 600.0).clamp(0.0, 1.0);
+      }
+    } else if (filmMs >= 19850 && filmMs <= 22900) {
+      keyId = 'line3_${widget.lang}';
+      text = OnbStrings.filmLine3(widget.lang);
+      startMs = 19900;
+      durMs = 2100;
+      if (filmMs > 22250) {
+        fadeOpacity = ((22900 - filmMs) / 650.0).clamp(0.0, 1.0);
+      }
+    }
 
-      final popScale = Curves.easeOutBack.transform(popRaw);
-      final alpha = (popRaw.clamp(0.0, 1.0) * (1.0 - collapseEase)).clamp(0.0, 1.0);
-      if (alpha <= 0.01) continue;
+    if (text == null || keyId == null) {
+      return const SizedBox.shrink();
+    }
 
-      final baseAngle = -math.pi / 2 + i * (2 * math.pi / _kCapabilities.length);
-      final bob = 4.0 * math.sin(_filmSec * 2.2 + i * 1.1) * (1.0 - collapseEase);
-      final angle = baseAngle + spiralAngle;
-      final r = currentRadius * popScale.clamp(0.0, 1.12);
-      final ix = cx + r * math.cos(angle);
-      final iy = cy + r * math.sin(angle) + bob;
+    final localPos = (filmMs - startMs).clamp(0, durMs + 600);
+    // Notice: during capability icons (line 3) float near lower third cleanly below icons
+    final bottomOffset = keyId.startsWith('line3')
+        ? botPad + 64
+        : math.max(botPad + 76, size.height * 0.14);
 
-      widgets.add(
+    return Positioned(
+      left: 28,
+      right: 28,
+      bottom: bottomOffset,
+      child: IgnorePointer(
+        child: Opacity(
+          opacity: fadeOpacity,
+          child: HudAnimatedText(
+            key: ValueKey<String>(keyId),
+            text: text,
+            positionMs: localPos,
+            durationMs: durMs,
+            style: OnbType.filmStatement,
+            accentColor: palette.accentSoft,
+            deepAccentColor: palette.accent,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTitleRevealOverlay(
+    Size size,
+    double botPad,
+    OnbStagePalette palette,
+    bool ctaUnlocked,
+  ) {
+    final tTitle = ((_smoothSec - 23.6) / 0.9).clamp(0.0, 1.0);
+    final eTitle = Curves.easeOutCubic.transform(tTitle);
+
+    final tSub = ((_smoothSec - 24.5) / 0.85).clamp(0.0, 1.0);
+    final eSub = Curves.easeOutCubic.transform(tSub);
+
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        // Open glowing wide-tracked "S I Y A" + "Tumhari AI. Tumhari awaaz." (ZERO dark box!)
         Positioned(
-          left: ix - 34,
-          top: iy - 34,
+          left: 28,
+          right: 28,
+          top: size.height * 0.49,
           child: IgnorePointer(
-            child: Opacity(
-              opacity: alpha,
-              child: Transform.scale(
-                scale: popScale * (1.0 - 0.55 * collapseEase),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ClipOval(
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                        child: Container(
-                          width: 48,
-                          height: 48,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: Color.alphaBlend(
-                              Colors.white.withOpacity(0.10),
-                              const Color(0x99060D1E),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Opacity(
+                  opacity: eTitle,
+                  child: Transform.translate(
+                    offset: Offset(0, (1.0 - eTitle) * 16),
+                    child: ShaderMask(
+                      blendMode: BlendMode.srcIn,
+                      shaderCallback: (Rect bounds) => const LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: <Color>[
+                          OnbColors.white,
+                          Color(0xFFD6EDFF),
+                          OnbColors.gold,
+                        ],
+                        stops: <double>[0.0, 0.72, 1.0],
+                      ).createShader(bounds),
+                      child: const Text(
+                        OnbStrings.brandTitle,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontFamily: OnbType.displayFamily,
+                          fontSize: 48,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 13,
+                          height: 1.08,
+                          color: Colors.white,
+                          shadows: <Shadow>[
+                            Shadow(
+                              color: Color(0xCC000000),
+                              blurRadius: 16,
+                              offset: Offset(0, 3),
                             ),
-                            border: Border.all(
-                              color: spec.color.withOpacity(0.75),
-                              width: 1.3,
+                            Shadow(
+                              color: Color(0xAA4EA0FF),
+                              blurRadius: 36,
                             ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: spec.color.withOpacity(0.42),
-                                blurRadius: 16,
-                              ),
-                            ],
-                          ),
-                          child: Icon(spec.icon, color: spec.color, size: 22),
+                          ],
                         ),
                       ),
                     ),
-                    const SizedBox(height: 5),
-                    Text(
-                      widget.lang == 'en' ? spec.labelEn : spec.labelHi,
-                      style: OnbType.label.copyWith(
-                        fontSize: 11.5,
-                        color: OnbColors.white,
-                        fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Opacity(
+                  opacity: eSub,
+                  child: Transform.translate(
+                    offset: Offset(0, (1.0 - eSub) * 12),
+                    child: Text(
+                      OnbStrings.filmSubtitle(widget.lang),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontFamily: OnbType.displayFamily,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w500,
+                        height: 1.38,
                         letterSpacing: 0.4,
-                        shadows: OnbType.softTextShadow,
+                        color: Color(0xE8EAF2FF),
+                        shadows: OnbType.openTextShadows,
                       ),
                     ),
-                  ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+
+        // Bottom CTA pill strictly unlocked AFTER intro_film_done arrives
+        Positioned(
+          left: 34,
+          right: 34,
+          bottom: botPad + 62,
+          child: AnimatedOpacity(
+            duration: const Duration(milliseconds: 520),
+            curve: Curves.easeOutCubic,
+            opacity: ctaUnlocked ? 1.0 : 0.0,
+            child: IgnorePointer(
+              ignoring: !ctaUnlocked,
+              child: AnimatedSlide(
+                duration: const Duration(milliseconds: 520),
+                curve: Curves.easeOutCubic,
+                offset: ctaUnlocked ? Offset.zero : const Offset(0, 0.25),
+                child: GlowingGlassButton(
+                  label: OnbStrings.filmCta(widget.lang),
+                  onTap: _handleFinishFilm,
+                  palette: palette,
+                  leadingArrow: true,
+                  height: 54,
                 ),
               ),
             ),
           ),
         ),
-      );
-    }
-    return widgets;
+      ],
+    );
   }
+}
 
-  Widget _buildLineWidget(int line, StagePalette palette) {
-    final (keyStr, text, durMs, style) = switch (line) {
-      1 => ('line_1_${widget.lang}', OnbStrings.filmLine1(widget.lang), 8800, OnbType.filmStatement),
-      2 => ('line_2_${widget.lang}', OnbStrings.filmLine2(widget.lang), 5200, OnbType.filmStatement),
-      3 => ('line_3_${widget.lang}', OnbStrings.filmLine3(widget.lang), 4800, OnbType.filmStatement),
-      _ => ('line_4_${widget.lang}', OnbStrings.filmLine4(widget.lang), 2200, OnbType.hudStatement),
-    };
+class _CapabilityRingLayer extends StatelessWidget {
+  const _CapabilityRingLayer({
+    required this.lang,
+    required this.filmMs,
+    required this.smoothSec,
+    required this.palette,
+    required this.screenSize,
+  });
 
-    return KeyedSubtree(
-      key: ValueKey(keyStr),
-      child: FrostedGlassContainer(
-        borderRadius: 22,
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        accentColor: palette.accent,
-        fillOpacity: 0.08,
-        child: HudAnimatedText(
-          text: text,
-          durationMs: durMs,
-          style: style,
-          accentColor: palette.accentSoft,
-          deepAccentColor: palette.accentDeep,
-          textAlign: TextAlign.center,
-        ),
+  final String lang;
+  final int filmMs;
+  final double smoothSec;
+  final OnbStagePalette palette;
+  final Size screenSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final labels = OnbStrings.capabilityLabels(lang);
+    final cx = screenSize.width * 0.5;
+    final cy = screenSize.height * 0.41;
+    final ringR = math.min(screenSize.width * 0.36, 152.0);
+
+    // 19.6s .. 23.4s swirl collapse into center before bloom
+    final collapseT = ((smoothSec - 19.6) / 3.6).clamp(0.0, 1.0);
+    final collapseEase = collapseT * collapseT;
+
+    return IgnorePointer(
+      child: Stack(
+        fit: StackFit.expand,
+        children: List<Widget>.generate(_kCapPopMs.length, (int i) {
+          final popMs = _kCapPopMs[i];
+          if (filmMs < popMs) return const SizedBox.shrink();
+
+          final ageSec = (filmMs - popMs) / 1000.0;
+          final popCurve = Curves.easeOutBack.transform(
+            (ageSec / 0.48).clamp(0.0, 1.0),
+          );
+          final goldGlow = (1.0 - (ageSec / 0.9)).clamp(0.0, 1.0);
+          final fadeOut = (1.0 - collapseEase).clamp(0.0, 1.0);
+
+          final baseAngle = -math.pi / 2 + (i * 2 * math.pi / 7);
+          final angle = baseAngle + collapseEase * 1.4;
+          final r = ringR * (1.0 - collapseEase * 0.88);
+          final x = cx + math.cos(angle) * r;
+          final y = cy + math.sin(angle) * r;
+
+          final nodeColor =
+              Color.lerp(palette.accentSoft, OnbColors.gold, goldGlow)!;
+
+          return Positioned(
+            left: x - 48,
+            top: y - 34,
+            width: 96,
+            child: Opacity(
+              opacity: fadeOut.clamp(0.0, 1.0),
+              child: Transform.scale(
+                scale: popCurve * (1.0 - collapseEase * 0.55),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    ClipOval(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                        child: Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: <Color>[
+                                Colors.white.withOpacity(0.14),
+                                nodeColor.withOpacity(0.16),
+                              ],
+                            ),
+                            border: Border.all(
+                              color: nodeColor.withOpacity(0.65),
+                              width: 1.15,
+                            ),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color: nodeColor.withOpacity(0.32),
+                                blurRadius: 14,
+                              ),
+                            ],
+                          ),
+                          child: Icon(
+                            _kCapIcons[i],
+                            size: 20,
+                            color: OnbColors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      labels[i],
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.2,
+                        fontWeight: FontWeight.w600,
+                        color: OnbColors.white,
+                        shadows: OnbType.openTextShadows,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }),
       ),
     );
   }
 }
 
-class _IntroChoreographyPainter extends CustomPainter {
-  _IntroChoreographyPainter({
-    required this.started,
-    required this.idleSec,
-    required this.filmSec,
-    required this.center,
-    required this.bigR,
-    required this.capRadius,
-    required this.collapseT,
+class _FilmConstellationPainter extends CustomPainter {
+  const _FilmConstellationPainter({
     required this.palette,
+    required this.started,
+    required this.timeSec,
+    required this.idleSec,
   });
 
+  final OnbStagePalette palette;
   final bool started;
+  final double timeSec;
   final double idleSec;
-  final double filmSec;
-  final Offset center;
-  final double bigR;
-  final double capRadius;
-  final double collapseT;
-  final StagePalette palette;
-
-  double _smooth(double a, double b, double x) {
-    final t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
-  }
 
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
+    final minDim = math.min(w, h);
+    final cx = w * 0.5;
 
     if (!started) {
-      final breath = 0.5 + 0.5 * math.sin(idleSec * 2.2);
-      final haloR = bigR * (0.32 + 0.09 * breath);
+      // Pre-touch calm starlight orb + faint orbital rings (matches Maya screenshot 6)
+      final cy = h * 0.42;
+      final center = Offset(cx, cy);
+      final breath = 1.0 + math.sin(idleSec * 2.1) * 0.05;
+
+      final ringPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.85;
+      for (int k = 0; k < 2; k++) {
+        final rr = minDim * (0.16 + k * 0.14) * breath;
+        ringPaint.color = palette.accentSoft.withOpacity(0.12 - k * 0.04);
+        canvas.drawOval(
+          Rect.fromCenter(center: center, width: rr * 2.1, height: rr * 1.35),
+          ringPaint,
+        );
+      }
+
+      final haloR = 64.0 * breath;
       canvas.drawCircle(
         center,
         haloR,
         Paint()
           ..shader = RadialGradient(
-            colors: [
-              palette.accentSoft.withOpacity(0.60 + 0.2 * breath),
-              palette.accent.withOpacity(0.28),
-              palette.accentDeep.withOpacity(0.0),
+            colors: <Color>[
+              OnbColors.white.withOpacity(0.95),
+              palette.accentSoft.withOpacity(0.68),
+              palette.accent.withOpacity(0.24),
+              Colors.transparent,
             ],
-            stops: const [0.0, 0.45, 1.0],
+            stops: const <double>[0.0, 0.22, 0.52, 1.0],
           ).createShader(Rect.fromCircle(center: center, radius: haloR)),
       );
       canvas.drawCircle(
         center,
-        7.0 + 2.5 * breath,
+        10.5 * breath,
         Paint()..color = OnbColors.white.withOpacity(0.98),
       );
       return;
     }
 
-    final t = filmSec;
-    final wakeAlpha = _smooth(0.0, 2.0, t);
+    // Active timeline (Maya UC0.java phases)
+    final t = timeSec;
+    final titleMode = t >= 23.5;
 
-    // 1. Pre-drop outward wake ripples (0.3s, 0.75s, 1.2s)
-    for (var i = 0; i < 3; i++) {
-      final start = 0.25 + i * 0.45;
-      if (t >= start && t <= start + 1.8) {
-        final p = (t - start) / 1.8;
-        final rad = bigR * (0.12 + p * 0.92);
-        canvas.drawCircle(
-          center,
-          rad,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.6 * (1.0 - p)
-            ..color = palette.accentSoft.withOpacity(0.55 * (1.0 - p)),
-        );
-      }
+    // 12.0s impact shake
+    Offset shake = Offset.zero;
+    if (t >= 12.0 && t < 12.85) {
+      final st = t - 12.0;
+      final amp = 6.0 * math.exp(-st * 5.2);
+      shake = Offset(math.sin(st * 48) * amp, math.cos(st * 42) * amp * 0.7);
     }
 
-    // 2. 6-ring constellation wakeup
-    final postCollapseDim = t < 18.6
-        ? 1.0
-        : (t < 23.5 ? 1.0 - _smooth(18.6, 22.8, t) : _smooth(23.5, 25.0, t));
-    final ringFade = (wakeAlpha * postCollapseDim).clamp(0.0, 1.0);
+    final cy = (titleMode ? h * 0.355 : h * 0.41) + shake.dy;
+    final center = Offset(cx + shake.dx, cy);
+    final maxR = minDim * (titleMode ? 0.33 : 0.40);
 
-    if (ringFade > 0.01) {
-      const radii = [0.17, 0.31, 0.46, 0.61, 0.78, 0.96];
-      const counts = [16, 24, 34, 42, 54, 66];
-      final dotPaint = Paint()..style = PaintingStyle.fill;
-      final ringPaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.7;
+    // Subtle collapse before 23.5s bloom
+    final collapseT = ((t - 20.5) / 2.9).clamp(0.0, 1.0);
+    final radialScale = titleMode
+        ? Curves.easeOutCubic.transform(((t - 23.5) / 0.75).clamp(0.0, 1.0)) *
+                0.82 +
+            0.18
+        : (1.0 - collapseT * collapseT * 0.65);
 
-      for (var r = 0; r < radii.length; r++) {
-        final rReveal = _smooth(0.15 * r, 0.15 * r + 1.2, t);
-        if (rReveal <= 0.01) continue;
-        final rx = bigR * radii[r] * rReveal;
-        final ry = rx * 0.82;
-        ringPaint.color = palette.accentSoft.withOpacity(0.14 * ringFade * rReveal);
-        canvas.drawOval(
-          Rect.fromCenter(center: center, width: rx * 2, height: ry * 2),
-          ringPaint,
-        );
+    // Constellation filament & particle rings waking per G9.a
+    final linePaint = Paint()..strokeWidth = 0.85;
+    final nodePaint = Paint()..style = PaintingStyle.fill;
+    final rotBase = t * 0.065;
 
-        final dir = r.isEven ? 1.0 : -1.0;
-        final omega = dir * (0.14 - r * 0.014);
-        final count = counts[r];
-        for (var i = 0; i < count; i++) {
-          final theta = (i / count) * math.pi * 2 + t * omega;
-          final px = center.dx + rx * math.cos(theta);
-          final py = center.dy + ry * math.sin(theta);
-          final tw = 0.65 + 0.35 * math.sin(t * 2.8 + i * 0.7 + r);
-          dotPaint.color = ((i % 7 == 0) ? OnbColors.gold : palette.accentSoft)
-              .withOpacity((0.62 * ringFade * rReveal * tw).clamp(0.0, 1.0));
-          canvas.drawCircle(Offset(px, py), (i % 5 == 0 ? 2.0 : 1.2), dotPaint);
-        }
+    final pts = List<Offset>.generate(_filmParticles.length, (int i) {
+      final p = _filmParticles[i];
+      final rot = rotBase * (p.ring.isEven ? 1.0 : -0.75);
+      final r = maxR * p.radiusFrac * radialScale;
+      final a = p.angle + rot;
+      return Offset(center.dx + math.cos(a) * r, center.dy + math.sin(a) * r * 0.90);
+    }, growable: false);
+
+    for (int i = 0; i < _filmParticles.length; i++) {
+      final p = _filmParticles[i];
+      final wakeMs = _kRingWakeMs[p.ring];
+      final ringAlpha = titleMode
+          ? 0.42
+          : (((t * 1000.0) - wakeMs + 600.0) / 900.0).clamp(0.18, 0.95);
+      if (ringAlpha <= 0.02) continue;
+
+      // Connect inner rings toward center core
+      if (p.ring == 0) {
+        linePaint.color = palette.accentSoft.withOpacity(0.24 * ringAlpha);
+        canvas.drawLine(center, pts[i], linePaint);
       }
+      // Sparse constellation chords
+      final nextSameRing = (i + 1) % _filmParticles.length;
+      if (_filmParticles[nextSameRing].ring == p.ring) {
+        linePaint.color = palette.accent.withOpacity(0.16 * ringAlpha);
+        canvas.drawLine(pts[i], pts[nextSameRing], linePaint);
+      }
+      if (i + 12 < _filmParticles.length &&
+          (pts[i] - pts[i + 12]).distance < maxR * 0.34) {
+        linePaint.color = palette.accentSoft.withOpacity(0.12 * ringAlpha);
+        canvas.drawLine(pts[i], pts[i + 12], linePaint);
+      }
+
+      final tw = 0.65 + 0.35 * math.sin(t * 2.3 + p.phase);
+      nodePaint.color = (p.isGold
+              ? OnbColors.gold
+              : (p.ring <= 1 ? OnbColors.white : palette.accentSoft))
+          .withOpacity(0.85 * tw * ringAlpha);
+      canvas.drawCircle(pts[i], p.size, nodePaint);
     }
 
-    // 3. 44 Inward Constellation Pulses between 1.6s .. 11.8s
-    if (t >= 1.6 && t <= 12.1) {
-      final pulsePaint = Paint()..style = PaintingStyle.fill;
-      final rayPaint = Paint()..strokeWidth = 1.2;
-      const life = 0.85;
-      for (var i = 0; i < 44; i++) {
-        final spawn = 1.6 + (i / 44.0) * 9.5;
-        if (t < spawn || t > spawn + life) continue;
-        final p = (t - spawn) / life;
-        final ease = Curves.easeInCubic.transform(p);
-        final ang = seededUnit(i * 313 + 7) * math.pi * 2;
-        final startR = bigR * (0.88 + 0.16 * seededUnit(i * 197 + 3));
-        final curR = startR * (1.0 - ease);
-        final head = Offset(center.dx + curR * math.cos(ang), center.dy + curR * math.sin(ang) * 0.82);
-        final tailR = math.min(startR, curR + 18.0);
-        final tail = Offset(center.dx + tailR * math.cos(ang), center.dy + tailR * math.sin(ang) * 0.82);
-        final alpha = math.sin(p * math.pi).clamp(0.0, 1.0);
-
-        rayPaint.shader = LinearGradient(
-          colors: [palette.accentSoft.withOpacity(0.0), OnbColors.white.withOpacity(0.85 * alpha)],
-        ).createShader(Rect.fromPoints(tail, head));
-        canvas.drawLine(tail, head, rayPaint);
-        pulsePaint.color = OnbColors.white.withOpacity(0.92 * alpha);
-        canvas.drawCircle(head, 1.9, pulsePaint);
-      }
-    }
-
-    // 4. Filaments connecting center core to the 7 capability badges
-    if (t >= 12.2 && t <= 22.9) {
-      final collapseEase = Curves.easeInCubic.transform(collapseT);
-      final spiralAngle = collapseT * collapseT * 2.6;
-      final linePaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.25;
-
-      for (var i = 0; i < _kCapabilities.length; i++) {
-        final popStart = 12.22 + i * 0.22;
-        final popRaw = ((t - popStart) / 0.65).clamp(0.0, 1.0);
-        if (popRaw <= 0.0) continue;
-        final baseAngle = -math.pi / 2 + i * (2 * math.pi / _kCapabilities.length);
-        final angle = baseAngle + spiralAngle;
-        final r = capRadius * (1.0 - collapseEase) * Curves.easeOutBack.transform(popRaw).clamp(0.0, 1.12);
-        final p = Offset(center.dx + r * math.cos(angle), center.dy + r * math.sin(angle));
-        final spec = _kCapabilities[i];
-        final alpha = (0.42 * popRaw * (1.0 - collapseEase)).clamp(0.0, 1.0);
-        linePaint.shader = LinearGradient(
-          colors: [
-            palette.accentSoft.withOpacity(alpha * 0.85),
-            spec.color.withOpacity(alpha),
-          ],
-        ).createShader(Rect.fromPoints(center, p));
-        canvas.drawLine(center, p, linePaint);
-      }
-    }
-
-    // 5. 12.0s Drop Impact Flash + Shockwave Ring
-    if (t >= 12.0 && t <= 13.2) {
-      final dtDrop = t - 12.0;
-      if (dtDrop <= 0.6) {
-        final flashAlpha = (0.48 * math.exp(-dtDrop * 6.0)).clamp(0.0, 1.0);
-        canvas.drawRect(
-          Offset.zero & size,
-          Paint()..color = palette.accentSoft.withOpacity(flashAlpha),
-        );
-      }
-      final waveP = (dtDrop / 1.15).clamp(0.0, 1.0);
-      final waveR = math.min(w, h) * 0.92 * Curves.easeOutCubic.transform(waveP);
+    // Expanding shockwave ring at 12.0s impact drop
+    if (t >= 12.0 && t <= 13.6) {
+      final wp = ((t - 12.0) / 1.5).clamp(0.0, 1.0);
+      final wr = maxR * (0.12 + Curves.easeOut.transform(wp) * 1.15);
       canvas.drawCircle(
         center,
-        waveR,
+        wr,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.2 * (1.0 - waveP)
-          ..color = OnbColors.white.withOpacity(0.88 * (1.0 - waveP)),
+          ..strokeWidth = 2.4 * (1.0 - wp)
+          ..color = OnbColors.white.withOpacity(0.82 * (1.0 - wp)),
       );
     }
 
-    // 6. Central Core Progression
-    var coreScale = 1.0;
-    var bloomGlow = 0.0;
-    if (t >= 18.6 && t < 23.5) {
-      coreScale = 1.0 - 0.55 * _smooth(19.0, 23.0, t);
-    } else if (t >= 23.5) {
-      bloomGlow = math.exp(-(t - 23.5) * 2.4).clamp(0.0, 1.0);
-      coreScale = 0.45 + 0.72 * _smooth(23.5, 24.4, t);
-    }
-
-    final voicePulse = t < 29.5
-        ? (0.08 * math.sin(t * 7.4).abs())
-        : (0.04 * math.sin(t * 2.2).abs());
-    final haloR = bigR * (0.48 + 0.35 * bloomGlow + voicePulse) * coreScale;
-    final coreR = bigR * (0.14 + 0.06 * bloomGlow) * coreScale;
-
-    final haloColor = Color.lerp(palette.accent, OnbColors.gold, bloomGlow * 0.55)!;
-    canvas.drawCircle(
-      center,
-      haloR,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [
-            haloColor.withOpacity((0.58 + 0.30 * bloomGlow).clamp(0.0, 1.0)),
-            palette.accentSoft.withOpacity((0.22 + 0.14 * bloomGlow).clamp(0.0, 1.0)),
-            haloColor.withOpacity(0.0),
-          ],
-          stops: const [0.0, 0.48, 1.0],
-        ).createShader(Rect.fromCircle(center: center, radius: haloR)),
-    );
-
-    canvas.drawCircle(
-      center,
-      coreR,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [
-            OnbColors.white.withOpacity(0.98),
-            palette.accentSoft.withOpacity(0.78),
-            palette.accentDeep.withOpacity(0.0),
-          ],
-        ).createShader(Rect.fromCircle(center: center, radius: coreR)),
-    );
-
-    // 23.5s supernova bloom radial wash
-    if (t >= 23.5 && t <= 24.9) {
-      final p = (t - 23.5) / 1.4;
-      final washAlpha = (0.40 * (1.0 - p)).clamp(0.0, 1.0);
-      final washR = math.max(w, h) * 0.72 * Curves.easeOutCubic.transform(p);
+    // Supernova flash wave at 23.5s
+    if (t >= 23.5 && t <= 25.0) {
+      final fp = ((t - 23.5) / 1.4).clamp(0.0, 1.0);
+      final fr = minDim * Curves.easeOut.transform(fp) * 0.72;
       canvas.drawCircle(
         center,
-        washR,
+        fr,
         Paint()
           ..shader = RadialGradient(
-            colors: [
-              OnbColors.gold.withOpacity(washAlpha * 0.68),
-              palette.accentSoft.withOpacity(washAlpha * 0.35),
-              palette.accent.withOpacity(0.0),
+            colors: <Color>[
+              OnbColors.white.withOpacity(0.45 * (1.0 - fp)),
+              palette.accentSoft.withOpacity(0.28 * (1.0 - fp)),
+              OnbColors.gold.withOpacity(0.15 * (1.0 - fp)),
+              Colors.transparent,
             ],
-          ).createShader(Rect.fromCircle(center: center, radius: washR)),
+            stops: const <double>[0.0, 0.35, 0.7, 1.0],
+          ).createShader(Rect.fromCircle(center: center, radius: math.max(1, fr))),
+      );
+    }
+
+    // Glowing blue sphere core + crisp concentric ring halo in final Title scene
+    final double coreRadius = titleMode ? 32.0 : (13.0 + (t < 1.5 ? t * 2.0 : 0.0));
+    final double outerGlowR = titleMode ? 96.0 : 62.0;
+
+    canvas.drawCircle(
+      center,
+      outerGlowR,
+      Paint()
+        ..shader = RadialGradient(
+          colors: <Color>[
+            OnbColors.white.withOpacity(titleMode ? 0.85 : 0.92),
+            palette.accentSoft.withOpacity(0.55),
+            palette.accent.withOpacity(0.22),
+            Colors.transparent,
+          ],
+          stops: const <double>[0.0, 0.28, 0.58, 1.0],
+        ).createShader(Rect.fromCircle(center: center, radius: outerGlowR)),
+    );
+
+    if (titleMode) {
+      // Crisp luminous blue sphere + glowing concentric ring halo (matching Maya screenshot 9/10)
+      canvas.drawCircle(
+        center,
+        coreRadius,
+        Paint()
+          ..shader = RadialGradient(
+            center: const Alignment(-0.22, -0.22),
+            colors: <Color>[
+              OnbColors.white,
+              palette.accentSoft,
+              palette.accent,
+              const Color(0xFF1F58CC),
+            ],
+            stops: const <double>[0.0, 0.35, 0.72, 1.0],
+          ).createShader(Rect.fromCircle(center: center, radius: coreRadius)),
+      );
+      canvas.drawCircle(
+        center,
+        coreRadius + 10.5,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6
+          ..color = palette.accentSoft.withOpacity(0.55),
+      );
+      canvas.drawCircle(
+        center,
+        coreRadius + 22.0,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.95
+          ..color = OnbColors.gold.withOpacity(0.24),
+      );
+    } else {
+      canvas.drawCircle(
+        center,
+        coreRadius,
+        Paint()..color = OnbColors.white.withOpacity(0.96),
       );
     }
   }
 
   @override
-  bool shouldRepaint(covariant _IntroChoreographyPainter oldDelegate) => true;
-}
-
-/// Futuristic "SIYA" metallic glass emblem with white-cyan-gold gradient,
-/// multi-layer neon outer glow, and frosted glass framing.
-class _SiyaFuturisticEmblem extends StatelessWidget {
-  const _SiyaFuturisticEmblem({required this.timeSec});
-  final double timeSec;
-
-  @override
-  Widget build(BuildContext context) {
-    final cycle = (timeSec % 3.6) / 3.6;
-    final sweep = -0.35 + cycle * 1.7;
-    const accent = Color(0xFF00D4FF);
-
-    final glowShadows = [
-      Shadow(color: Colors.black.withOpacity(0.70), blurRadius: 12, offset: const Offset(0, 3)),
-      Shadow(color: accent.withOpacity(0.85), blurRadius: 24),
-      Shadow(color: OnbColors.primary.withOpacity(0.65), blurRadius: 42),
-      Shadow(color: OnbColors.gold.withOpacity(0.35), blurRadius: 16),
-    ];
-
-    return Center(
-      child: FrostedGlassContainer(
-        borderRadius: 28,
-        blurSigma: 20,
-        fillOpacity: 0.10,
-        accentColor: accent,
-        highlighted: true,
-        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.auto_awesome_rounded, color: OnbColors.gold, size: 15),
-                const SizedBox(width: 12),
-                Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    // Multi-layer neon outer glow cleanly beneath metallic gradient text
-                    Text(
-                      OnbStrings.brandTitle,
-                      style: OnbType.heroTitle.copyWith(
-                        fontSize: 44,
-                        letterSpacing: 11.0,
-                        color: Colors.transparent,
-                        shadows: glowShadows,
-                      ),
-                    ),
-                    ShaderMask(
-                      blendMode: BlendMode.srcIn,
-                      shaderCallback: (bounds) => LinearGradient(
-                        begin: Alignment(sweep - 0.5, -0.3),
-                        end: Alignment(sweep + 0.5, 0.3),
-                        colors: const [
-                          OnbColors.white,
-                          Color(0xFF8FF3FF),
-                          OnbColors.gold,
-                          OnbColors.white,
-                        ],
-                        stops: const [0.0, 0.35, 0.65, 1.0],
-                      ).createShader(bounds),
-                      child: Text(
-                        OnbStrings.brandTitle,
-                        style: OnbType.heroTitle.copyWith(
-                          fontSize: 44,
-                          letterSpacing: 11.0,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(width: 12),
-                const Icon(Icons.auto_awesome_rounded, color: Color(0xFF8FF3FF), size: 15),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                color: accent.withOpacity(0.14),
-                border: Border.all(color: Colors.white.withOpacity(0.24), width: 0.8),
-              ),
-              child: Text(
-                OnbStrings.brandTagline,
-                style: OnbType.label.copyWith(
-                  fontSize: 10.5,
-                  letterSpacing: 2.6,
-                  fontWeight: FontWeight.w700,
-                  color: const Color(0xFFD6F6FF),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  bool shouldRepaint(covariant _FilmConstellationPainter oldDelegate) => true;
 }

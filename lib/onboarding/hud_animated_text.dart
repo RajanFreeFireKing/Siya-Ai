@@ -1,125 +1,84 @@
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 
 import 'onboarding_theme.dart';
 
-class _HudWordToken {
-  const _HudWordToken({
+class _HudLine {
+  const _HudLine(this.tokens);
+  final List<_HudToken> tokens;
+}
+
+class _HudToken {
+  const _HudToken({
     required this.word,
-    required this.isEmphasis,
-    required this.delayMs,
+    required this.emphasis,
+    required this.index,
   });
 
   final String word;
-  final bool isEmphasis;
-  final double delayMs;
+  final bool emphasis;
+  final int index;
 }
 
-class _ParsedHudLines {
-  const _ParsedHudLines({required this.lines, required this.totalDurationMs});
-
-  final List<List<_HudWordToken>> lines;
-  final double totalDurationMs;
+class _ParsedHud {
+  const _ParsedHud({required this.lines, required this.totalWords});
+  final List<_HudLine> lines;
+  final int totalWords;
 }
 
-/// Parses `*emphasis*` markup and assigns per-word weights matching Maya's HUD algorithm:
-/// `spanMs = max(0, cueDurationMs * 0.86 - 520)`, word weight = `max(3, alnum)` + punctuation pause.
-_ParsedHudLines _parseHudText(String rawText, int durationMs) {
-  final paragraphs = rawText.split('\n');
-  final rawLines = <List<({String word, bool em, double weight})>>[];
-  var totalWeight = 0.0;
+_ParsedHud _parseHudText(String raw) {
+  final rawLines = raw.split('\n');
+  final lines = <_HudLine>[];
+  int wordIndex = 0;
 
-  final alnumRe = RegExp(r'[A-Za-z0-9\u0900-\u097F]');
-
-  for (final para in paragraphs) {
-    final lineTokens = <({String word, bool em, double weight})>[];
-    var inEm = false;
-    final buf = StringBuffer();
-    final rawSegments = <({String text, bool em})>[];
-
-    for (var i = 0; i < para.length; i++) {
-      final ch = para[i];
-      if (ch == '*') {
-        if (buf.isNotEmpty) {
-          rawSegments.add((text: buf.toString(), em: inEm));
-          buf.clear();
-        }
-        inEm = !inEm;
-      } else {
-        buf.write(ch);
+  final segmentReg = RegExp(r'\*([^*]+)\*|([^*]+)');
+  for (final rawLine in rawLines) {
+    final tokens = <_HudToken>[];
+    for (final match in segmentReg.allMatches(rawLine)) {
+      final emphPart = match.group(1);
+      final plainPart = match.group(2);
+      final isEmph = emphPart != null;
+      final chunk = (emphPart ?? plainPart ?? '').trim();
+      if (chunk.isEmpty) continue;
+      for (final word in chunk.split(RegExp(r'\s+'))) {
+        if (word.isEmpty) continue;
+        tokens.add(
+          _HudToken(word: word, emphasis: isEmph, index: wordIndex++),
+        );
       }
     }
-    if (buf.isNotEmpty) {
-      rawSegments.add((text: buf.toString(), em: inEm));
+    if (tokens.isNotEmpty) {
+      lines.add(_HudLine(tokens));
     }
-
-    for (final seg in rawSegments) {
-      final words = seg.text.trim().split(RegExp(r'\s+'));
-      for (final w in words) {
-        if (w.isEmpty) continue;
-        final alnumCount = alnumRe.allMatches(w).length;
-        var weight = math.max(3, alnumCount).toDouble();
-        final last = w[w.length - 1];
-        if (',;:،—'.contains(last)) {
-          weight += 4.0;
-        } else if ('.!?।۔…'.contains(last)) {
-          weight += 7.0;
-        }
-        totalWeight += weight;
-        lineTokens.add((word: w, em: seg.em, weight: weight));
-      }
-    }
-    rawLines.add(lineTokens);
   }
 
-  final spanMs = math.max(0.0, durationMs * 0.86 - 520.0);
-  final outLines = <List<_HudWordToken>>[];
-  var prefixWeight = 0.0;
-
-  for (final line in rawLines) {
-    final tokens = <_HudWordToken>[];
-    for (final item in line) {
-      final delay = totalWeight > 0 ? spanMs * (prefixWeight / totalWeight) : 0.0;
-      prefixWeight += item.weight;
-      tokens.add(_HudWordToken(
-        word: item.word,
-        isEmphasis: item.em,
-        delayMs: delay,
-      ));
-    }
-    outLines.add(tokens);
-  }
-
-  return _ParsedHudLines(
-    lines: outLines,
-    totalDurationMs: spanMs + 560.0,
-  );
+  return _ParsedHud(lines: lines, totalWords: wordIndex);
 }
 
-/// Word-by-word animated caption renderer with crisp drop shadows, accent highlight gradients,
-/// and `520ms` opacity, slide-up, and Gaussian blur settle.
+/// Open-space celestial word-by-word HUD typography synced directly to
+/// hardware `MediaPlayer.currentPositionMs` when [positionMs] is supplied.
 class HudAnimatedText extends StatefulWidget {
   const HudAnimatedText({
     super.key,
     required this.text,
     required this.durationMs,
-    this.style,
+    this.positionMs,
+    this.style = OnbType.hudStatement,
     this.accentColor = OnbColors.ice,
     this.deepAccentColor = OnbColors.primary,
     this.textAlign = TextAlign.center,
-    this.revealImmediately = false,
+    this.wordFadeMs = 240,
   });
 
   final String text;
   final int durationMs;
-  final TextStyle? style;
+  final int? positionMs;
+  final TextStyle style;
   final Color accentColor;
   final Color deepAccentColor;
   final TextAlign textAlign;
-  final bool revealImmediately;
+  final int wordFadeMs;
 
   @override
   State<HudAnimatedText> createState() => _HudAnimatedTextState();
@@ -127,172 +86,177 @@ class HudAnimatedText extends StatefulWidget {
 
 class _HudAnimatedTextState extends State<HudAnimatedText>
     with SingleTickerProviderStateMixin {
-  late final Ticker _ticker;
-  late _ParsedHudLines _parsed;
-  double _elapsedMs = 0.0;
-  Duration? _lastTick;
+  late final AnimationController _fallbackCtrl;
+  late _ParsedHud _parsed;
 
   @override
   void initState() {
     super.initState();
-    _parsed = _parseHudText(widget.text, widget.durationMs);
-    _ticker = createTicker(_onTick);
-    _startOrComplete();
+    _parsed = _parseHudText(widget.text);
+    _fallbackCtrl = AnimationController(
+      vsync: this,
+      duration: Duration(milliseconds: math.max(300, widget.durationMs)),
+    );
+    if (widget.positionMs == null) {
+      _fallbackCtrl.forward(from: 0.0);
+    }
   }
 
   @override
   void didUpdateWidget(covariant HudAnimatedText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.text != widget.text ||
-        oldWidget.durationMs != widget.durationMs ||
-        oldWidget.revealImmediately != widget.revealImmediately) {
-      _parsed = _parseHudText(widget.text, widget.durationMs);
-      _lastTick = null;
-      _elapsedMs = widget.revealImmediately ? _parsed.totalDurationMs + 100.0 : 0.0;
-      _startOrComplete();
+    final textChanged = oldWidget.text != widget.text;
+    final durChanged = oldWidget.durationMs != widget.durationMs;
+    if (textChanged) {
+      _parsed = _parseHudText(widget.text);
     }
-  }
-
-  void _startOrComplete() {
-    if (widget.revealImmediately) {
-      _elapsedMs = _parsed.totalDurationMs + 100.0;
-      if (_ticker.isActive) _ticker.stop();
-      return;
+    if (durChanged) {
+      _fallbackCtrl.duration =
+          Duration(milliseconds: math.max(300, widget.durationMs));
     }
-    _elapsedMs = 0.0;
-    if (!_ticker.isActive) _ticker.start();
-  }
-
-  void _onTick(Duration elapsed) {
-    final prev = _lastTick;
-    _lastTick = elapsed;
-    final dtMs = prev == null
-        ? 16.0
-        : ((elapsed - prev).inMicroseconds / 1000.0).clamp(0.0, 60.0);
-    _elapsedMs += dtMs;
-    if (_elapsedMs >= _parsed.totalDurationMs + 60.0) {
-      _elapsedMs = _parsed.totalDurationMs + 60.0;
-      _ticker.stop();
+    if (widget.positionMs == null && (textChanged || durChanged)) {
+      _fallbackCtrl.forward(from: 0.0);
     }
-    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _ticker.dispose();
+    _fallbackCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final baseStyle = (widget.style ?? OnbType.hudStatement).copyWith(
-      shadows: OnbType.softTextShadow,
+    if (_parsed.totalWords == 0) {
+      return const SizedBox.shrink();
+    }
+
+    if (widget.positionMs != null) {
+      return _buildAtElapsed(widget.positionMs!.toDouble());
+    }
+
+    return AnimatedBuilder(
+      animation: _fallbackCtrl,
+      builder: (BuildContext context, _) {
+        final totalMs = math.max(300, widget.durationMs).toDouble();
+        return _buildAtElapsed(_fallbackCtrl.value * totalMs);
+      },
     );
-    final fontSize = baseStyle.fontSize ?? 21.0;
-    final slideDist = fontSize * 0.25;
-    final wordGap = fontSize * 0.24;
-    final runGap = fontSize * 0.16;
+  }
+
+  Widget _buildAtElapsed(double elapsedMs) {
+    final n = _parsed.totalWords;
+    final dur = math.max(350, widget.durationMs).toDouble();
+    final fadeWindow = widget.wordFadeMs.toDouble().clamp(120.0, 320.0);
+    // Spread word reveals across active speech span so first word starts immediately
+    // at elapsedMs == 0 and final word completes ~14% before clip end.
+    final speechSpan = math.max(80.0, dur * 0.84 - fadeWindow);
+
     final wrapAlign = switch (widget.textAlign) {
       TextAlign.left || TextAlign.start => WrapAlignment.start,
       TextAlign.right || TextAlign.end => WrapAlignment.end,
       _ => WrapAlignment.center,
     };
-    final crossAlign = switch (widget.textAlign) {
-      TextAlign.left || TextAlign.start => CrossAxisAlignment.start,
-      TextAlign.right || TextAlign.end => CrossAxisAlignment.end,
-      _ => CrossAxisAlignment.center,
-    };
-
-    final emphasisGrad = LinearGradient(
-      begin: Alignment.topCenter,
-      end: Alignment.bottomCenter,
-      colors: [
-        OnbColors.white,
-        widget.accentColor,
-        Color.lerp(widget.accentColor, widget.deepAccentColor, 0.55)!,
-      ],
-      stops: const [0.0, 0.55, 1.0],
-    );
 
     return Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: crossAlign,
-      children: [
-        for (var l = 0; l < _parsed.lines.length; l++) ...[
-          if (l > 0) SizedBox(height: fontSize * 0.22),
-          Wrap(
-            alignment: wrapAlign,
-            spacing: wordGap,
-            runSpacing: runGap,
-            children: _parsed.lines[l].map((token) {
-              final raw = ((_elapsedMs - token.delayMs) / 520.0).clamp(0.0, 1.0);
-              final f = Curves.easeOutCubic.transform(raw);
-              final dy = slideDist * (1.0 - f);
-              final sigma = (1.0 - f) * 4.0;
+      crossAxisAlignment: switch (widget.textAlign) {
+        TextAlign.left || TextAlign.start => CrossAxisAlignment.start,
+        TextAlign.right || TextAlign.end => CrossAxisAlignment.end,
+        _ => CrossAxisAlignment.center,
+      },
+      children: _parsed.lines.map((_HudLine line) {
+        return Wrap(
+          alignment: wrapAlign,
+          runAlignment: wrapAlign,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 7,
+          runSpacing: 2,
+          children: line.tokens.map((_HudToken token) {
+            final startMs = n <= 1
+                ? 0.0
+                : (token.index / (n - 1)) * speechSpan;
+            // Word 0 starts slightly pre-lit so no empty frame flash occurs on playback start.
+            final rawP = token.index == 0 && elapsedMs >= 0
+                ? ((elapsedMs + 90.0) / fadeWindow).clamp(0.0, 1.0)
+                : ((elapsedMs - startMs) / fadeWindow).clamp(0.0, 1.0);
+            final p = Curves.easeOutCubic.transform(rawP);
+            final yShift = (1.0 - p) * 6.5;
 
-              Widget wordWidget;
-              if (token.isEmphasis) {
-                final emStyle = baseStyle.copyWith(fontWeight: FontWeight.w700);
-                // Render outer accent halo + dark legibility shadow cleanly underneath ShaderMask
-                wordWidget = Stack(
-                  children: [
-                    Text(
-                      token.word,
-                      style: emStyle.copyWith(
-                        color: Colors.transparent,
-                        shadows: [
-                          Shadow(
-                            color: Colors.black.withOpacity(0.75),
-                            blurRadius: 8,
-                            offset: const Offset(0, 1.5),
-                          ),
-                          Shadow(
-                            color: widget.accentColor.withOpacity(0.65),
-                            blurRadius: 16,
-                          ),
-                        ],
-                      ),
-                    ),
-                    ShaderMask(
-                      blendMode: BlendMode.srcIn,
-                      shaderCallback: (bounds) => emphasisGrad.createShader(
-                        Rect.fromLTWH(
-                          0,
-                          0,
-                          math.max(1.0, bounds.width),
-                          math.max(1.0, bounds.height),
+            return Opacity(
+              opacity: p,
+              child: Transform.translate(
+                offset: Offset(0, yShift),
+                child: token.emphasis
+                    ? _EmphasisWord(
+                        word: token.word,
+                        style: widget.style,
+                        accentColor: widget.accentColor,
+                        deepAccentColor: widget.deepAccentColor,
+                        glowStrength: p,
+                      )
+                    : Text(
+                        token.word,
+                        style: widget.style.copyWith(
+                          color: OnbColors.white,
+                          shadows: OnbType.openTextShadows,
                         ),
                       ),
-                      child: Text(token.word, style: emStyle.copyWith(color: Colors.white, shadows: const [])),
-                    ),
-                  ],
-                );
-              } else {
-                wordWidget = Text(token.word, style: baseStyle);
-              }
+              ),
+            );
+          }).toList(growable: false),
+        );
+      }).toList(growable: false),
+    );
+  }
+}
 
-              if (sigma > 0.08) {
-                wordWidget = ImageFiltered(
-                  imageFilter: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-                  child: wordWidget,
-                );
-              }
+class _EmphasisWord extends StatelessWidget {
+  const _EmphasisWord({
+    required this.word,
+    required this.style,
+    required this.accentColor,
+    required this.deepAccentColor,
+    required this.glowStrength,
+  });
 
-              if (f < 0.999) {
-                wordWidget = Opacity(
-                  opacity: f,
-                  child: Transform.translate(
-                    offset: Offset(0, dy),
-                    child: wordWidget,
-                  ),
-                );
-              }
+  final String word;
+  final TextStyle style;
+  final Color accentColor;
+  final Color deepAccentColor;
+  final double glowStrength;
 
-              return wordWidget;
-            }).toList(),
-          ),
-        ],
+  @override
+  Widget build(BuildContext context) {
+    final textStyle = style.copyWith(
+      color: Colors.white,
+      fontWeight: FontWeight.w700,
+      shadows: <Shadow>[
+        const Shadow(
+          color: Color(0xD9000000),
+          blurRadius: 12,
+          offset: Offset(0, 2),
+        ),
+        Shadow(
+          color: deepAccentColor.withOpacity(0.55 * glowStrength),
+          blurRadius: 18,
+        ),
       ],
+    );
+
+    return ShaderMask(
+      blendMode: BlendMode.srcIn,
+      shaderCallback: (Rect bounds) => LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: <Color>[
+          accentColor,
+          OnbColors.white,
+          accentColor.withOpacity(0.95),
+        ],
+        stops: const <double>[0.0, 0.55, 1.0],
+      ).createShader(bounds),
+      child: Text(word, style: textStyle),
     );
   }
 }

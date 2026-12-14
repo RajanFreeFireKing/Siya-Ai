@@ -9,12 +9,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import io.flutter.FlutterInjector
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Native Android MediaPlayer controller for Siya's onboarding Intro Film
- * (voiceover + ambient bed + chime + 1600ms quadratic fade) and 15 localized voice cues.
+ * Native Android MediaPlayer controller for Siya's onboarding Intro Film and voice cues.
+ * Streams real-time hardware `currentPosition` every 33ms and waits strictly on
+ * `OnCompletionListener` before signaling cue or narration completion.
  */
 class OnboardingAudioController(
     context: Context,
@@ -36,6 +38,7 @@ class OnboardingAudioController(
     @Volatile private var filmCompleted: Boolean = false
     @Volatile private var filmStartElapsedMs: Long = 0L
     @Volatile private var filmPausedPositionMs: Int = 0
+    @Volatile private var filmDurationMs: Int = 30000
     @Volatile private var filmPausedByLifecycle: Boolean = false
     @Volatile private var bedPausedByLifecycle: Boolean = false
     @Volatile private var cuePausedByLifecycle: Boolean = false
@@ -46,8 +49,77 @@ class OnboardingAudioController(
 
     private val cueTokenGen = AtomicInteger(0)
     @Volatile private var activeCueId: String? = null
+    @Volatile private var activeCueToken: Int = 0
+    @Volatile private var activeCueDurationMs: Int = 0
+    @Volatile private var cuePlaying: Boolean = false
+
     private var fadeRunnable: Runnable? = null
     private var focusRequest: AudioFocusRequest? = null
+    private var posTickerActive: Boolean = false
+
+    private val posTickerRunnable = object : Runnable {
+        override fun run() {
+            if (!posTickerActive) return
+            emitPositionSnapshot()
+            if (filmPlaying || cuePlaying) {
+                mainHandler.postDelayed(this, 33L)
+            } else {
+                posTickerActive = false
+            }
+        }
+    }
+
+    private fun startPositionTicker() {
+        mainHandler.post {
+            if (!posTickerActive) {
+                posTickerActive = true
+                mainHandler.removeCallbacks(posTickerRunnable)
+                mainHandler.post(posTickerRunnable)
+            }
+        }
+    }
+
+    private fun emitPositionSnapshot() {
+        synchronized(playerLock) {
+            if (filmPlaying) {
+                val fp = filmPlayer
+                if (fp != null) {
+                    try {
+                        if (fp.isPlaying) {
+                            val pos = fp.currentPosition.coerceAtLeast(0)
+                            emitEvent(mapOf(
+                                "type" to "onb_audio",
+                                "event" to "intro_pos",
+                                "positionMs" to pos,
+                                "durationMs" to filmDurationMs,
+                                "completed" to false
+                            ))
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+            if (cuePlaying) {
+                val cp = cuePlayer
+                val cid = activeCueId
+                val tok = activeCueToken
+                if (cp != null && cid != null) {
+                    try {
+                        if (cp.isPlaying) {
+                            val pos = cp.currentPosition.coerceAtLeast(0)
+                            emitEvent(mapOf(
+                                "type" to "onb_audio",
+                                "event" to "cue_pos",
+                                "cueId" to cid,
+                                "token" to tok,
+                                "positionMs" to pos,
+                                "durationMs" to activeCueDurationMs
+                            ))
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+    }
 
     private fun normLang(lang: String?): String = if (lang == "en") "en" else "hi"
 
@@ -68,7 +140,7 @@ class OnboardingAudioController(
                     mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                 }
             } catch (_: Exception) {
-                val outFile = java.io.File(appContext.cacheDir, "onb_$assetFile")
+                val outFile = File(appContext.cacheDir, "onb_$assetFile")
                 if (!outFile.exists() || outFile.length() == 0L) {
                     appContext.assets.open(key).use { input ->
                         outFile.outputStream().use { output -> input.copyTo(output) }
@@ -124,6 +196,33 @@ class OnboardingAudioController(
         fadeRunnable = null
     }
 
+    private fun handleFilmCompleted() {
+        filmPlaying = false
+        filmCompleted = true
+        if (!finishingIntro) {
+            executor.execute {
+                val bed = synchronized(playerLock) { bedPlayer }
+                if (bed != null && !finishingIntro) {
+                    try {
+                        val vol = if (introMuted) 0f else 0.42f
+                        bed.setVolume(vol, vol)
+                        if (!bed.isPlaying) bed.start()
+                    } catch (_: Exception) {}
+                }
+            }
+            mainHandler.post {
+                emitEvent(mapOf(
+                    "type" to "onb_audio",
+                    "event" to "intro_pos",
+                    "positionMs" to filmDurationMs,
+                    "durationMs" to filmDurationMs,
+                    "completed" to true
+                ))
+                emitEvent(mapOf("type" to "onb_audio", "event" to "intro_film_done"))
+            }
+        }
+    }
+
     private fun prepareIntroInternal(lang: String) {
         val oldFilm: MediaPlayer?
         val oldBed: MediaPlayer?
@@ -140,24 +239,9 @@ class OnboardingAudioController(
         val newFilm = loadPlayer("intro_film_$lang.m4a", isMusic = false)
         val newBed = loadPlayer("intro_bed.m4a", isMusic = true, looping = true)
 
-        newFilm?.setOnCompletionListener {
-            filmPlaying = false
-            filmCompleted = true
-            if (!finishingIntro) {
-                executor.execute {
-                    val bed = synchronized(playerLock) { bedPlayer }
-                    if (bed != null && !finishingIntro) {
-                        try {
-                            val vol = if (introMuted) 0f else 0.45f
-                            bed.setVolume(vol, vol)
-                            if (!bed.isPlaying) bed.start()
-                        } catch (_: Exception) {}
-                    }
-                }
-                mainHandler.post {
-                    emitEvent(mapOf("type" to "onb_audio", "event" to "intro_film_done"))
-                }
-            }
+        if (newFilm != null) {
+            filmDurationMs = try { newFilm.duration.coerceAtLeast(1000) } catch (_: Exception) { 30000 }
+            newFilm.setOnCompletionListener { handleFilmCompleted() }
         }
 
         synchronized(playerLock) {
@@ -197,15 +281,28 @@ class OnboardingAudioController(
                     filmPlaying = true
                     filmStartElapsedMs = SystemClock.elapsedRealtime()
                     mainHandler.post {
-                        emitEvent(mapOf("type" to "onb_audio", "event" to "intro_started", "lang" to norm))
+                        emitEvent(mapOf(
+                            "type" to "onb_audio",
+                            "event" to "intro_started",
+                            "lang" to norm,
+                            "durationMs" to filmDurationMs
+                        ))
+                        emitEvent(mapOf(
+                            "type" to "onb_audio",
+                            "event" to "intro_pos",
+                            "positionMs" to 0,
+                            "durationMs" to filmDurationMs,
+                            "completed" to false
+                        ))
                     }
+                    startPositionTicker()
                 } catch (_: Exception) {
                     filmPlaying = false
-                    filmStartElapsedMs = SystemClock.elapsedRealtime()
+                    handleFilmCompleted()
                 }
             } else {
                 filmPlaying = false
-                filmStartElapsedMs = SystemClock.elapsedRealtime()
+                handleFilmCompleted()
             }
         }
     }
@@ -225,24 +322,9 @@ class OnboardingAudioController(
             safeRelease(oldFilm)
 
             val newFilm = loadPlayer("intro_film_$norm.m4a", isMusic = false)
-            newFilm?.setOnCompletionListener {
-                filmPlaying = false
-                filmCompleted = true
-                if (!finishingIntro) {
-                    executor.execute {
-                        val bed = synchronized(playerLock) { bedPlayer }
-                        if (bed != null && !finishingIntro) {
-                            try {
-                                val vol = if (introMuted) 0f else 0.45f
-                                bed.setVolume(vol, vol)
-                                if (!bed.isPlaying) bed.start()
-                            } catch (_: Exception) {}
-                        }
-                    }
-                    mainHandler.post {
-                        emitEvent(mapOf("type" to "onb_audio", "event" to "intro_film_done"))
-                    }
-                }
+            if (newFilm != null) {
+                filmDurationMs = try { newFilm.duration.coerceAtLeast(1000) } catch (_: Exception) { 30000 }
+                newFilm.setOnCompletionListener { handleFilmCompleted() }
             }
 
             synchronized(playerLock) {
@@ -256,7 +338,9 @@ class OnboardingAudioController(
                     val v = if (introMuted) 0f else 1f
                     newFilm.setVolume(v, v)
                     newFilm.start()
+                    filmPlaying = true
                     filmStartElapsedMs = SystemClock.elapsedRealtime() - currentPos.toLong()
+                    startPositionTicker()
                 } catch (_: Exception) {}
             }
         }
@@ -266,7 +350,7 @@ class OnboardingAudioController(
         introMuted = muted
         executor.execute {
             val fVol = if (muted) 0f else 1f
-            val bVol = if (muted) 0f else 0.45f
+            val bVol = if (muted) 0f else 0.42f
             synchronized(playerLock) {
                 try { filmPlayer?.setVolume(fVol, fVol) } catch (_: Exception) {}
                 try { bedPlayer?.setVolume(bVol, bVol) } catch (_: Exception) {}
@@ -277,7 +361,7 @@ class OnboardingAudioController(
     fun getIntroPositionMs(): Long {
         if (filmStartElapsedMs == 0L) return 0L
         if (filmCompleted) {
-            return (SystemClock.elapsedRealtime() - filmStartElapsedMs).coerceAtLeast(30000L)
+            return (SystemClock.elapsedRealtime() - filmStartElapsedMs).coerceAtLeast(filmDurationMs.toLong())
         }
         synchronized(playerLock) {
             val fp = filmPlayer
@@ -297,6 +381,7 @@ class OnboardingAudioController(
     fun finishIntro() {
         if (finishingIntro) return
         finishingIntro = true
+        filmPlaying = false
         executor.execute {
             val oldYes = synchronized(playerLock) { yesPlayer.also { yesPlayer = null } }
             safeRelease(oldYes)
@@ -331,7 +416,7 @@ class OnboardingAudioController(
                     val factor = (1f - t) * (1f - t)
                     executor.execute {
                         val fVol = if (introMuted) 0f else factor
-                        val bVol = if (introMuted) 0f else 0.45f * factor
+                        val bVol = if (introMuted) 0f else 0.42f * factor
                         synchronized(playerLock) {
                             try { filmPlayer?.setVolume(fVol, fVol) } catch (_: Exception) {}
                             try { bedPlayer?.setVolume(bVol, bVol) } catch (_: Exception) {}
@@ -371,9 +456,10 @@ class OnboardingAudioController(
         val norm = normLang(lang)
         val token = cueTokenGen.incrementAndGet()
         executor.execute {
-            stopCueInternal(emitDone = false)
+            stopCueInternal(emitDone = true)
             requestFocus()
             activeCueId = cueId
+            activeCueToken = token
             cuePausedByLifecycle = false
 
             val mp = loadPlayer("onb_${norm}_$cueId.m4a", isMusic = false)
@@ -381,6 +467,8 @@ class OnboardingAudioController(
                 safeRelease(mp)
                 if (token == cueTokenGen.get()) {
                     activeCueId = null
+                    activeCueToken = 0
+                    cuePlaying = false
                     mainHandler.post {
                         emitEvent(mapOf(
                             "type" to "onb_audio",
@@ -393,18 +481,29 @@ class OnboardingAudioController(
                 return@execute
             }
 
-            val durMs = try { mp.duration.coerceAtLeast(0) } catch (_: Exception) { 0 }
+            val durMs = try { mp.duration.coerceAtLeast(1) } catch (_: Exception) { 1000 }
+            activeCueDurationMs = durMs
             mp.setOnCompletionListener { finishedMp ->
                 executor.execute {
                     if (token == cueTokenGen.get()) {
+                        cuePlaying = false
                         synchronized(playerLock) { if (cuePlayer === finishedMp) cuePlayer = null }
                         activeCueId = null
                         mainHandler.post {
                             emitEvent(mapOf(
                                 "type" to "onb_audio",
+                                "event" to "cue_pos",
+                                "cueId" to cueId,
+                                "token" to token,
+                                "positionMs" to durMs,
+                                "durationMs" to durMs
+                            ))
+                            emitEvent(mapOf(
+                                "type" to "onb_audio",
                                 "event" to "cue_done",
                                 "cueId" to cueId,
-                                "token" to token
+                                "token" to token,
+                                "completed" to true
                             ))
                         }
                     }
@@ -415,20 +514,34 @@ class OnboardingAudioController(
             try {
                 val vol = if (cueMuted) 0f else 1f
                 mp.setVolume(vol, vol)
-                mp.start()
                 synchronized(playerLock) { cuePlayer = mp }
+                mp.start()
+                cuePlaying = true
                 mainHandler.post {
                     emitEvent(mapOf(
                         "type" to "onb_audio",
                         "event" to "cue_start",
                         "cueId" to cueId,
                         "token" to token,
+                        "positionMs" to 0,
                         "durationMs" to durMs
                     ))
                 }
+                startPositionTicker()
             } catch (_: Exception) {
+                cuePlaying = false
                 safeRelease(mp)
-                if (token == cueTokenGen.get()) activeCueId = null
+                if (token == cueTokenGen.get()) {
+                    activeCueId = null
+                    mainHandler.post {
+                        emitEvent(mapOf(
+                            "type" to "onb_audio",
+                            "event" to "cue_error",
+                            "cueId" to cueId,
+                            "token" to token
+                        ))
+                    }
+                }
             }
         }
     }
@@ -444,19 +557,22 @@ class OnboardingAudioController(
     }
 
     private fun stopCueInternal(emitDone: Boolean) {
+        cuePlaying = false
         val oldCue = synchronized(playerLock) { cuePlayer.also { cuePlayer = null } }
         val prevId = activeCueId
+        val prevTok = activeCueToken
         activeCueId = null
+        activeCueToken = 0
         cuePausedByLifecycle = false
         safeRelease(oldCue)
         if (emitDone && prevId != null) {
-            val tok = cueTokenGen.get()
             mainHandler.post {
                 emitEvent(mapOf(
                     "type" to "onb_audio",
                     "event" to "cue_done",
                     "cueId" to prevId,
-                    "token" to tok
+                    "token" to prevTok,
+                    "completed" to false
                 ))
             }
         }
@@ -493,6 +609,7 @@ class OnboardingAudioController(
                         if (cp.isPlaying) {
                             cp.pause()
                             cuePausedByLifecycle = true
+                            cuePlaying = false
                         }
                     } catch (_: Exception) {}
                 }
@@ -502,6 +619,7 @@ class OnboardingAudioController(
 
     fun onActivityResumed() {
         executor.execute {
+            var resumedAny = false
             synchronized(playerLock) {
                 if (filmPausedByLifecycle && !finishingIntro) {
                     filmPlayer?.let { fp ->
@@ -511,6 +629,7 @@ class OnboardingAudioController(
                             fp.start()
                             filmPlaying = true
                             filmStartElapsedMs = SystemClock.elapsedRealtime() - filmPausedPositionMs.toLong()
+                            resumedAny = true
                         } catch (_: Exception) {}
                     }
                     filmPausedByLifecycle = false
@@ -518,7 +637,7 @@ class OnboardingAudioController(
                 if (bedPausedByLifecycle && !finishingIntro) {
                     bedPlayer?.let { bp ->
                         try {
-                            val v = if (introMuted) 0f else 0.45f
+                            val v = if (introMuted) 0f else 0.42f
                             bp.setVolume(v, v)
                             bp.start()
                         } catch (_: Exception) {}
@@ -531,17 +650,24 @@ class OnboardingAudioController(
                             val v = if (cueMuted) 0f else 1f
                             cp.setVolume(v, v)
                             cp.start()
+                            cuePlaying = true
+                            resumedAny = true
                         } catch (_: Exception) {}
                     }
                     cuePausedByLifecycle = false
                 }
             }
+            if (resumedAny) startPositionTicker()
         }
     }
 
     fun stopAll() {
         cueTokenGen.incrementAndGet()
-        mainHandler.post { cancelFade() }
+        mainHandler.post {
+            posTickerActive = false
+            mainHandler.removeCallbacks(posTickerRunnable)
+            cancelFade()
+        }
         executor.execute {
             val fp: MediaPlayer?
             val bp: MediaPlayer?
@@ -557,12 +683,14 @@ class OnboardingAudioController(
                 yesPlayer = null
                 cuePlayer = null
                 filmPlaying = false
+                cuePlaying = false
                 filmCompleted = false
                 finishingIntro = false
                 filmPausedByLifecycle = false
                 bedPausedByLifecycle = false
                 cuePausedByLifecycle = false
                 activeCueId = null
+                activeCueToken = 0
             }
             safeRelease(fp)
             safeRelease(bp)
