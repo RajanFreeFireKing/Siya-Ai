@@ -65,7 +65,7 @@ android {
     }
 
     aaptOptions {
-        noCompress "onnx"
+        noCompress "onnx", "m4a"
     }
 }
 

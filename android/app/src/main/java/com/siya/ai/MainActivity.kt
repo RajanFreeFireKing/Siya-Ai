@@ -37,7 +37,9 @@ import com.siya.ai.security.SecuritySettingsActivity
 import com.siya.ai.service.AccessibilityHelperService
 import com.siya.ai.service.CallMonitorService
 import com.siya.ai.service.SiyaDeviceAdminReceiver
+import com.siya.ai.service.SiyaNotificationListener
 import com.siya.ai.service.SiyaService
+import com.siya.ai.utils.OnboardingAudioController
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -52,7 +54,14 @@ class MainActivity : FlutterFragmentActivity() {
     private val ui = Handler(Looper.getMainLooper())
     private var pendingContact: MethodChannel.Result? = null
     private var pendingPermissions: MethodChannel.Result? = null
+    private var pendingPermissionList: MethodChannel.Result? = null
     private var hindiTts: com.siya.ai.utils.FemaleHindiTts? = null
+
+    private val onboardingAudio by lazy {
+        OnboardingAudioController(this) { payload ->
+            ui.post { SiyaService.eventSink?.invoke(payload) }
+        }
+    }
 
     private val prefs by lazy { getSharedPreferences("siya_prefs", Context.MODE_PRIVATE) }
     private val adminComponent by lazy { ComponentName(this, SiyaDeviceAdminReceiver::class.java) }
@@ -130,6 +139,7 @@ class MainActivity : FlutterFragmentActivity() {
         SiyaService.appVisible = true
         SiyaService.stateHook = { applyKeepAwake(it) }
         applyKeepAwake(SiyaService.lastState)
+        onboardingAudio.onActivityResumed()
         // App khula hai: background "Hello Siya" mic chhod de (baar-baar khulna-band hona band)
         if (SiyaService.instance != null) SiyaService.send(this, SiyaService.ACTION_SYNC)
     }
@@ -137,9 +147,15 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onPause() {
         SiyaService.appVisible = false
         SiyaService.stateHook = null
+        onboardingAudio.onActivityPaused()
         if (prefs.getBoolean("wake_word_enabled", false) || SiyaService.instance != null)
             SiyaService.send(this, SiyaService.ACTION_SYNC)
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        onboardingAudio.release()
+        super.onDestroy()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -561,6 +577,111 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(false)
                     }
                 }
+                // ── Onboarding State, Audio Choreography & Targeted Permissions ──
+                "getOnboardingState" -> {
+                    val apiKey = prefs.getString("api_key", "") ?: ""
+                    val introSeen = prefs.getBoolean("intro_seen", false)
+                    val setupDone = prefs.getBoolean("setup_done", false)
+                    val introStarted = prefs.getBoolean("intro_started", false)
+                    val firstRunDone = prefs.getBoolean("first_run_done", false)
+                    val onbLang = prefs.getString("onb_lang", "hi") ?: "hi"
+                    val needsOnboarding = (!setupDone && !(firstRunDone && apiKey.isNotBlank()))
+                    result.success(mapOf(
+                        "needs_onboarding" to needsOnboarding,
+                        "intro_seen" to introSeen,
+                        "setup_done" to setupDone,
+                        "intro_started" to introStarted,
+                        "has_api_key" to apiKey.isNotBlank(),
+                        "api_key" to apiKey,
+                        "lang" to onbLang
+                    ))
+                }
+                "markIntroStarted" -> {
+                    prefs.edit().putBoolean("intro_started", true).apply()
+                    result.success(null)
+                }
+                "markIntroSeen" -> {
+                    prefs.edit().putBoolean("intro_seen", true).putBoolean("intro_started", true).apply()
+                    result.success(null)
+                }
+                "markSetupDone" -> {
+                    prefs.edit()
+                        .putBoolean("setup_done", true)
+                        .putBoolean("first_run_done", true)
+                        .putBoolean("intro_seen", true)
+                        .putBoolean("intro_started", true)
+                        .apply()
+                    result.success(null)
+                }
+                "setOnboardingLang" -> {
+                    val lang = if (call.argument<String>("lang") == "en") "en" else "hi"
+                    prefs.edit().putString("onb_lang", lang).apply()
+                    result.success(null)
+                }
+                "onbPrepareIntro" -> {
+                    onboardingAudio.prepareIntro(call.argument<String>("lang"))
+                    result.success(null)
+                }
+                "onbStartIntro" -> {
+                    onboardingAudio.startIntro(call.argument<String>("lang"))
+                    result.success(null)
+                }
+                "onbSwitchIntroLang" -> {
+                    onboardingAudio.switchIntroLanguage(call.argument<String>("lang"))
+                    result.success(null)
+                }
+                "onbSetIntroMuted" -> {
+                    onboardingAudio.setIntroMuted(call.argument<Boolean>("muted") == true)
+                    result.success(null)
+                }
+                "onbGetIntroPosition" -> {
+                    result.success(onboardingAudio.getIntroPositionMs())
+                }
+                "onbFinishIntro" -> {
+                    onboardingAudio.finishIntro()
+                    result.success(null)
+                }
+                "onbPlayCue" -> {
+                    val cueId = call.argument<String>("cueId") ?: ""
+                    val lang = call.argument<String>("lang")
+                    onboardingAudio.playCue(cueId, lang)
+                    result.success(null)
+                }
+                "onbSetCueMuted" -> {
+                    onboardingAudio.setCueMuted(call.argument<Boolean>("muted") == true)
+                    result.success(null)
+                }
+                "onbStopCue" -> {
+                    onboardingAudio.stopCue()
+                    result.success(null)
+                }
+                "onbStopAll" -> {
+                    onboardingAudio.stopAll()
+                    result.success(null)
+                }
+                "requestPermissionGroup" -> {
+                    val group = call.argument<String>("group") ?: "all"
+                    requestPermissionGroup(group, result)
+                }
+                "openAppInfo" -> {
+                    try {
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    } catch (_: Exception) {}
+                    result.success(null)
+                }
+                "openNotificationSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        }
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        try {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                        } catch (_: Exception) {}
+                    }
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -624,11 +745,63 @@ class MainActivity : FlutterFragmentActivity() {
         ActivityCompat.requestPermissions(this, missing.toTypedArray(), 200)
     }
 
+    private fun permissionsForGroup(group: String): List<String> = when (group) {
+        "all" -> allPermissions.toList()
+        "mic" -> listOf(Manifest.permission.RECORD_AUDIO)
+        "notifications" -> if (Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList()
+        "camera" -> listOf(Manifest.permission.CAMERA)
+        "call_phone" -> listOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE)
+        "contacts" -> listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)
+        "sms" -> listOf(Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
+        "location" -> listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        "media" -> if (Build.VERSION.SDK_INT >= 33) {
+            listOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        "answer_calls" -> listOf(
+            Manifest.permission.ANSWER_PHONE_CALLS,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.READ_PHONE_STATE
+        )
+        "bluetooth" -> if (Build.VERSION.SDK_INT >= 31) listOf(Manifest.permission.BLUETOOTH_CONNECT) else emptyList()
+        else -> emptyList()
+    }
+
+    private fun requestPermissionGroup(group: String, result: MethodChannel.Result) {
+        if (group == "notifications" && Build.VERSION.SDK_INT < 33) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (!nm.areNotificationsEnabled()) {
+                try {
+                    startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                } catch (_: Exception) {}
+                result.success(false)
+                return
+            }
+            result.success(true)
+            return
+        }
+        val missing = permissionsForGroup(group).filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            result.success(true)
+            return
+        }
+        pendingPermissionList?.success(false)
+        pendingPermissionList = result
+        ActivityCompat.requestPermissions(this, missing.toTypedArray(), 202)
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 200) {
             pendingPermissions?.success(missingCount())
             pendingPermissions = null
+            applyCallDetect()
+        } else if (requestCode == 202) {
+            pendingPermissionList?.success(true)
+            pendingPermissionList = null
             applyCallDetect()
         }
     }
@@ -720,6 +893,46 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    private fun hasPerm(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun isNotificationListenerEnabled(): Boolean {
+        return try {
+            val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
+            val cn = ComponentName(this, SiyaNotificationListener::class.java)
+            flat.split(":").any {
+                it.equals(cn.flattenToString(), ignoreCase = true) ||
+                    it.equals(cn.flattenToShortString(), ignoreCase = true)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isDefaultAssistant(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val rm = getSystemService(android.app.role.RoleManager::class.java)
+                if (rm != null && rm.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) return true
+            }
+            val assistant = Settings.Secure.getString(contentResolver, "assistant") ?: ""
+            val voiceService = Settings.Secure.getString(contentResolver, "voice_interaction_service") ?: ""
+            assistant.contains(packageName) || voiceService.contains(packageName)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun hasBatterySettingsIntent(): Boolean {
+        return try {
+            val i1 = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+            val i2 = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            i1.resolveActivity(packageManager) != null || i2.resolveActivity(packageManager) != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun readStatus(): Map<String, Any?> {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -735,10 +948,19 @@ class MainActivity : FlutterFragmentActivity() {
             "media_access" to MediaTools.hasAccess(this),
             "ppn_model" to PorcupineWakeEngine.hasModel(this),
             "location_perm" to LocationHelper.hasPermission(this),
-            "mic_perm" to (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
-            "phone_perm" to (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED),
-            "call_log_perm" to (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED),
-            "sms_perm" to (ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED),
+            "mic_perm" to hasPerm(Manifest.permission.RECORD_AUDIO),
+            "camera_perm" to hasPerm(Manifest.permission.CAMERA),
+            "contacts_perm" to hasPerm(Manifest.permission.READ_CONTACTS),
+            "call_phone_perm" to hasPerm(Manifest.permission.CALL_PHONE),
+            "phone_perm" to hasPerm(Manifest.permission.READ_PHONE_STATE),
+            "call_log_perm" to hasPerm(Manifest.permission.READ_CALL_LOG),
+            "sms_perm" to hasPerm(Manifest.permission.RECEIVE_SMS),
+            "send_sms_perm" to hasPerm(Manifest.permission.SEND_SMS),
+            "answer_calls_perm" to hasPerm(Manifest.permission.ANSWER_PHONE_CALLS),
+            "bluetooth_perm" to (Build.VERSION.SDK_INT < 31 || hasPerm(Manifest.permission.BLUETOOTH_CONNECT)),
+            "notif_listener" to isNotificationListenerEnabled(),
+            "default_assistant" to isDefaultAssistant(),
+            "has_battery_settings" to hasBatterySettingsIntent(),
             "call_screener_role" to if (Build.VERSION.SDK_INT >= 29) {
                 try {
                     val rm = getSystemService(android.app.role.RoleManager::class.java)
@@ -771,7 +993,18 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (_: Exception) {}
     }
 
+    @Suppress("DEPRECATION")
     private fun openAssistantSettings() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                val rm = getSystemService(android.app.role.RoleManager::class.java)
+                if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT) &&
+                    !rm.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) {
+                    startActivityForResult(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT), 312)
+                    return
+                }
+            } catch (_: Exception) {}
+        }
         try {
             startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
             Toast.makeText(this, "Siya ko Default Assistant chuno", Toast.LENGTH_LONG).show()

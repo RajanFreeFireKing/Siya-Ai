@@ -11,7 +11,7 @@ import '../widgets/wave_painter.dart';
 import '../widgets/siya_bottom_navigation.dart';
 import '../widgets/osint_result_popup.dart';
 import '../widgets/universal_popup.dart';
-import '../widgets/permission_explanation_sheet.dart';
+import '../onboarding/onboarding_coordinator.dart';
 import 'power_screen.dart';
 import 'settings_screen.dart';
 
@@ -34,11 +34,57 @@ class _HomeScreenState extends State<HomeScreen>
 
   int _activeTab = 0; // 0: Home, 1: Chat, 2: Tools (Features), 3: Settings
   bool _revealed = false;
+  bool _showOnboarding = false;
+  bool _onboardingStartAtFilm = true;
+  bool _onboardingReplayOnly = false;
+  String _onboardingLang = 'hi';
+  bool _onboardingHasKey = false;
+  String _onboardingApiKey = '';
+  bool _showHomeGreeting = false;
 
   String _wpType = 'none';
   String _wpPath = '';
   bool _wpSound = false;
   double _wpDim = 0.08;
+
+  Future<void> _launchIntroReplay() async {
+    try {
+      final st = await widget.bridge.getOnboardingState();
+      if (!mounted) return;
+      setState(() {
+        _onboardingLang = (st['lang'] as String?) ?? 'hi';
+        _onboardingHasKey = st['has_api_key'] == true;
+        _onboardingApiKey = (st['api_key'] as String?) ?? '';
+        _onboardingStartAtFilm = true;
+        _onboardingReplayOnly = true;
+        _showOnboarding = true;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _onboardingStartAtFilm = true;
+        _onboardingReplayOnly = true;
+        _showOnboarding = true;
+      });
+    }
+  }
+
+  Future<void> _handleOnboardingFinished(bool completedWizard) async {
+    String latestLang = _onboardingLang;
+    if (completedWizard) {
+      try {
+        final st = await widget.bridge.getOnboardingState();
+        latestLang = (st['lang'] as String?) ?? latestLang;
+      } catch (_) {}
+      _loadWallpaper();
+    }
+    if (!mounted) return;
+    setState(() {
+      _onboardingLang = latestLang;
+      _showOnboarding = false;
+      _showHomeGreeting = completedWizard;
+    });
+  }
 
   Future<void> _loadWallpaper() async {
     try {
@@ -71,9 +117,19 @@ class _HomeScreenState extends State<HomeScreen>
       await widget.bridge.init();
       _loadWallpaper();
       try {
-        if (await widget.bridge.consumeFirstRun()) {
-          await Future<void>.delayed(const Duration(milliseconds: 900));
-          if (mounted) await showThemedPermissionSheet(context, widget.bridge);
+        final st = await widget.bridge.getOnboardingState();
+        if (!mounted) return;
+        if (st['needs_onboarding'] == true) {
+          final introStarted = st['intro_started'] == true;
+          final introSeen = st['intro_seen'] == true;
+          setState(() {
+            _onboardingLang = (st['lang'] as String?) ?? 'hi';
+            _onboardingHasKey = st['has_api_key'] == true;
+            _onboardingApiKey = (st['api_key'] as String?) ?? '';
+            _onboardingStartAtFilm = !introStarted && !introSeen;
+            _onboardingReplayOnly = false;
+            _showOnboarding = true;
+          });
         }
       } catch (_) {}
     });
@@ -170,13 +226,16 @@ class _HomeScreenState extends State<HomeScreen>
       valueListenable: SiyaTheme.accent,
       builder: (context, accent, _) {
         return AnnotatedRegion<SystemUiOverlayStyle>(
-          value: const SystemUiOverlayStyle(
+          value: SystemUiOverlayStyle(
             statusBarColor: Colors.transparent,
-            statusBarIconBrightness: Brightness.dark,
+            statusBarIconBrightness: _showOnboarding ? Brightness.light : Brightness.dark,
             systemNavigationBarColor: Colors.transparent,
-            systemNavigationBarIconBrightness: Brightness.dark,
+            systemNavigationBarIconBrightness: _showOnboarding ? Brightness.light : Brightness.dark,
           ),
-          child: Scaffold(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Scaffold(
             backgroundColor: Color.alphaBlend(accent.withOpacity(.045), const Color(0xFFFFF7FB)),
             resizeToAvoidBottomInset: false,
             body: AnimatedOpacity(
@@ -219,6 +278,7 @@ class _HomeScreenState extends State<HomeScreen>
                             bridge: widget.bridge,
                             embedded: true,
                             onBackToHome: () => setState(() => _activeTab = 0),
+                            onReplayIntro: _launchIntroReplay,
                           ),
                         ],
                       ),
@@ -263,11 +323,39 @@ class _HomeScreenState extends State<HomeScreen>
                           );
                         },
                       ),
+
+                      if (_showHomeGreeting)
+                        HomeGreetingOverlay(
+                          bridge: widget.bridge,
+                          lang: _onboardingLang,
+                          onDismissed: () {
+                            if (mounted) setState(() => _showHomeGreeting = false);
+                          },
+                        ),
                     ],
                   );
                 }),
               ),
             ),
+          ),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 520),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                child: _showOnboarding
+                    ? OnboardingCoordinator(
+                        key: ValueKey('onb_${_onboardingStartAtFilm}_$_onboardingReplayOnly'),
+                        bridge: widget.bridge,
+                        startAtFilm: _onboardingStartAtFilm,
+                        replayIntroOnly: _onboardingReplayOnly,
+                        initialLang: _onboardingLang,
+                        initialHasKey: _onboardingHasKey,
+                        initialApiKey: _onboardingApiKey,
+                        onCompleted: _handleOnboardingFinished,
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
           ),
         );
       },

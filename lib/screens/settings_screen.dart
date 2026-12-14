@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../bridge/siya_bridge.dart';
+import '../onboarding/onboarding_coordinator.dart';
 import '../theme.dart';
 import '../widgets/siya_bottom_navigation.dart';
 
@@ -185,11 +186,13 @@ class SettingsScreen extends StatefulWidget {
     required this.bridge,
     this.embedded = false,
     this.onBackToHome,
+    this.onReplayIntro,
   });
 
   final SiyaBridge bridge;
   final bool embedded;
   final VoidCallback? onBackToHome;
+  final VoidCallback? onReplayIntro;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -533,6 +536,34 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                                   await Navigator.of(context).push(
                                     MaterialPageRoute<void>(
                                       builder: (_) => WallpaperScreen(bridge: widget.bridge),
+                                    ),
+                                  );
+                                },
+                              ),
+                              // Replay Intro Film
+                              _action(
+                                Icons.auto_awesome_rounded,
+                                'Intro Film Dobara Dekho',
+                                'Siya ka cosmic welcome aur animations dekho',
+                                null,
+                                () async {
+                                  if (widget.onReplayIntro != null) {
+                                    widget.onReplayIntro!();
+                                    return;
+                                  }
+                                  final st = await widget.bridge.getOnboardingState();
+                                  if (!context.mounted) return;
+                                  await Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (routeCtx) => OnboardingCoordinator(
+                                        bridge: widget.bridge,
+                                        startAtFilm: true,
+                                        replayIntroOnly: true,
+                                        initialLang: (st['lang'] as String?) ?? 'hi',
+                                        initialHasKey: st['has_api_key'] == true,
+                                        initialApiKey: (st['api_key'] as String?) ?? '',
+                                        onCompleted: (_) => Navigator.of(routeCtx).pop(),
+                                      ),
                                     ),
                                   );
                                 },

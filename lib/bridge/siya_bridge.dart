@@ -42,6 +42,10 @@ class SiyaBridge extends ChangeNotifier {
   /// Native se aayi error ka code (no_key, no_mic, connection...). UI dikhane ke baad null kar deta hai.
   final ValueNotifier<String?> error = ValueNotifier<String?>(null);
 
+  /// Onboarding Intro Film aur Setup Wizard voice cues ke events (`onb_audio`).
+  final StreamController<Map<String, dynamic>> onboardingAudioEvents =
+      StreamController<Map<String, dynamic>>.broadcast();
+
   StreamSubscription<dynamic>? _sub;
   bool _initStarted = false;
 
@@ -118,6 +122,11 @@ class SiyaBridge extends ChangeNotifier {
         try {
           emotionalState.value = Map<String, dynamic>.from(e);
           notifyListeners();
+        } catch (_) {}
+        break;
+      case 'onb_audio':
+        try {
+          onboardingAudioEvents.add(Map<String, dynamic>.from(e));
         } catch (_) {}
         break;
     }
@@ -292,6 +301,42 @@ class SiyaBridge extends ChangeNotifier {
   Future<void> openSecurity() => _method.invokeMethod<void>('openSecurity');
   Future<void> setDefaultAssistant() => _method.invokeMethod<void>('setDefaultAssistant');
 
+  // ── First-Launch Onboarding State, Native Audio & Granular Permissions ──
+  Future<Map<String, dynamic>> getOnboardingState() async =>
+      (await _method.invokeMapMethod<String, dynamic>('getOnboardingState')) ?? {};
+
+  Future<void> markIntroStarted() => _method.invokeMethod<void>('markIntroStarted');
+  Future<void> markIntroSeen() => _method.invokeMethod<void>('markIntroSeen');
+  Future<void> markSetupDone() => _method.invokeMethod<void>('markSetupDone');
+  Future<void> setOnboardingLang(String lang) =>
+      _method.invokeMethod<void>('setOnboardingLang', {'lang': lang});
+
+  Future<void> prepareIntroAudio(String lang) =>
+      _method.invokeMethod<void>('onbPrepareIntro', {'lang': lang});
+  Future<void> startIntroAudio(String lang) =>
+      _method.invokeMethod<void>('onbStartIntro', {'lang': lang});
+  Future<void> switchIntroLanguage(String lang) =>
+      _method.invokeMethod<void>('onbSwitchIntroLang', {'lang': lang});
+  Future<void> setIntroMuted(bool muted) =>
+      _method.invokeMethod<void>('onbSetIntroMuted', {'muted': muted});
+  Future<int> getIntroPositionMs() async =>
+      (await _method.invokeMethod<int>('onbGetIntroPosition')) ?? 0;
+  Future<void> finishIntroAudio() => _method.invokeMethod<void>('onbFinishIntro');
+  Future<void> stopIntroAudio() => _method.invokeMethod<void>('onbStopAll');
+
+  Future<void> playOnboardingCue(String cueId, String lang) =>
+      _method.invokeMethod<void>('onbPlayCue', {'cueId': cueId, 'lang': lang});
+  Future<void> setOnboardingCueMuted(bool muted) =>
+      _method.invokeMethod<void>('onbSetCueMuted', {'muted': muted});
+  Future<void> stopOnboardingCue() => _method.invokeMethod<void>('onbStopCue');
+  Future<void> stopAllOnboardingAudio() => _method.invokeMethod<void>('onbStopAll');
+
+  Future<bool> requestPermissionGroup(String group) async =>
+      (await _method.invokeMethod<bool>('requestPermissionGroup', {'group': group})) ?? false;
+  Future<void> openAppInfo() => _method.invokeMethod<void>('openAppInfo');
+  Future<void> openNotificationSettings() =>
+      _method.invokeMethod<void>('openNotificationSettings');
+
   // ── New: files, gallery, wallpaper, people, location, browser ──
   Future<void> openAllFilesSettings() => _method.invokeMethod<void>('openAllFilesSettings');
 
@@ -444,6 +489,7 @@ class SiyaBridge extends ChangeNotifier {
   @override
   void dispose() {
     _sub?.cancel();
+    onboardingAudioEvents.close();
     amp.dispose();
     transcript.dispose();
     error.dispose();
