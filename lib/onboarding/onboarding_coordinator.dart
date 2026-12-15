@@ -297,6 +297,20 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
     return completer.future;
   }
 
+  /// Waits until all currently playing and queued audio cues finish speaking cleanly.
+  Future<void> waitForAudioQueue() async {
+    while (mounted && !_exitingWizard) {
+      if (_cueQueue.isNotEmpty) {
+        final last = _cueQueue.last;
+        await last.completer.future.catchError((_) => false);
+      } else if (_activeCompleter != null) {
+        await _activeCompleter!.future.catchError((_) => false);
+      } else {
+        break;
+      }
+    }
+  }
+
   void _onFilmBeginSetup() {
     if (widget.replayIntroOnly) {
       _alreadyStoppedForExit = true;
@@ -378,6 +392,28 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
     final media = MediaQuery.of(context);
     final topPad = media.padding.top;
     final botPad = media.padding.bottom;
+    final viewInsetBot = media.viewInsets.bottom;
+    final effectiveBotPad =
+        viewInsetBot > botPad ? viewInsetBot + 8.0 : botPad + 14.0;
+    final keyboardOpen = viewInsetBot > 60.0;
+
+    final hudCaption = Padding(
+      padding: const EdgeInsets.fromLTRB(4, 6, 4, 16),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 62),
+        child: Center(
+          child: HudAnimatedText(
+            key: ValueKey<String>('${_activeCue.id}_$_lang'),
+            text: _activeCue.textFor(_lang),
+            positionMs: _cuePosMs,
+            durationMs: _cueDurMs,
+            style: OnbType.hudStatement,
+            accentColor: palette.accentSoft,
+            deepAccentColor: palette.accent,
+          ),
+        ),
+      ),
+    );
 
     return PopScope(
       canPop: widget.replayIntroOnly,
@@ -413,14 +449,14 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
                 child: Padding(
                   padding: EdgeInsets.only(
                     top: topPad + 10,
-                    bottom: botPad + 16,
-                    left: 20,
-                    right: 20,
+                    bottom: effectiveBotPad,
+                    left: 18,
+                    right: 18,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      // Clean Top Bar (Zero Skip buttons!)
+                      // Clean Pinned Top Bar (Zero Skip buttons!)
                       Row(
                         children: <Widget>[
                           Icon(
@@ -455,56 +491,35 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
                         ],
                       ),
 
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 10),
 
-                      // Open-Space Voice Caption HUD (ZERO box around text!)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(minHeight: 74),
-                          child: Center(
-                            child: HudAnimatedText(
-                              key: ValueKey<String>(
-                                '${_activeCue.id}_$_lang',
-                              ),
-                              text: _activeCue.textFor(_lang),
-                              positionMs: _cuePosMs,
-                              durationMs: _cueDurMs,
-                              style: OnbType.hudStatement,
-                              accentColor: palette.accentSoft,
-                              deepAccentColor: palette.accent,
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      const SizedBox(height: 14),
-
-                      // Interactive Wizard Steps
+                      // Unified Scrollable Body (Spoken HUD Caption + Cards + Pinned Action Dock)
                       Expanded(
                         child: SetupWizardSteps(
                           bridge: widget.bridge,
                           step: _wizardStep,
                           lang: _lang,
                           initialApiKey: _savedApiKey,
+                          hudCaption: hudCaption,
                           isAudioPlaying: _cueSpeaking || _cueQueue.isNotEmpty,
                           onKeySaved: _saveKey,
                           onPlayCue: _playCue,
                           onPlayCueAndWait: playCueAndWait,
+                          onWaitForAudio: waitForAudioQueue,
                           onNext: _advanceStep,
                           onFinish: _finishWizard,
                         ),
                       ),
 
-                      const SizedBox(height: 8),
-
-                      // Bottom 4-dot thin stepper
-                      Center(
-                        child: OrbStepperBar(
-                          currentIndex: _wizardStep + 1,
-                          accentColor: palette.accentSoft,
+                      if (!keyboardOpen) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Center(
+                          child: OrbStepperBar(
+                            currentIndex: _wizardStep + 1,
+                            accentColor: palette.accentSoft,
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),

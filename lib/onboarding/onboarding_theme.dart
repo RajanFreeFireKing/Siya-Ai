@@ -175,8 +175,8 @@ abstract final class OnbType {
   static const String displayFamily = 'Rajdhani';
 
   static const List<Shadow> openTextShadows = <Shadow>[
-    Shadow(color: Color(0xE6000000), blurRadius: 14, offset: Offset(0, 2)),
-    Shadow(color: Color(0x9903091A), blurRadius: 28, offset: Offset(0, 0)),
+    Shadow(color: Color(0xF0000000), blurRadius: 8, offset: Offset(0, 2)),
+    Shadow(color: Color(0x6603091A), blurRadius: 14, offset: Offset(0, 0)),
   ];
 
   static const TextStyle filmStatement = TextStyle(
@@ -187,21 +187,21 @@ abstract final class OnbType {
     letterSpacing: 0.45,
     color: OnbColors.white,
     shadows: <Shadow>[
-      Shadow(color: Color(0xEB000000), blurRadius: 16, offset: Offset(0, 3)),
-      Shadow(color: Color(0x8838B6FF), blurRadius: 24, offset: Offset(0, 0)),
+      Shadow(color: Color(0xF2000000), blurRadius: 9, offset: Offset(0, 2)),
+      Shadow(color: Color(0x4D38B6FF), blurRadius: 10, offset: Offset(0, 0)),
     ],
   );
 
   static const TextStyle hudStatement = TextStyle(
     fontFamily: displayFamily,
-    fontSize: 25.5,
+    fontSize: 24.5,
     fontWeight: FontWeight.w700,
-    height: 1.24,
+    height: 1.22,
     letterSpacing: 0.35,
     color: OnbColors.white,
     shadows: <Shadow>[
-      Shadow(color: Color(0xEB000000), blurRadius: 14, offset: Offset(0, 2)),
-      Shadow(color: Color(0x664EA0FF), blurRadius: 22, offset: Offset(0, 0)),
+      Shadow(color: Color(0xF2000000), blurRadius: 8, offset: Offset(0, 2)),
+      Shadow(color: Color(0x404EA0FF), blurRadius: 9, offset: Offset(0, 0)),
     ],
   );
 
@@ -1043,36 +1043,64 @@ abstract final class OnbStrings {
       l == 'en' ? 'Microphone' : 'Microphone (Awaaz sunna)';
 
   static String permMicDesc(String l) => l == 'en'
-      ? 'To hear your voice and respond instantly.'
+      ? 'Hear your voice and respond instantly.'
       : 'Tumhari awaaz sunne aur baat karne ke liye.';
 
   static String permPhoneTitle(String l) =>
-      l == 'en' ? 'Phone & Contacts' : 'Phone aur Contacts';
+      l == 'en' ? 'Phone & Calls' : 'Phone aur Calls';
 
   static String permPhoneDesc(String l) => l == 'en'
-      ? 'To call contacts and read caller details by voice.'
-      : 'Call lagane aur contacts pehchanne ke liye.';
+      ? 'Place calls, see incoming callers and call screening.'
+      : 'Call lagane, incoming caller pehchanne ke liye.';
+
+  static String permContactsTitle(String l) =>
+      l == 'en' ? 'Contacts' : 'Contacts';
+
+  static String permContactsDesc(String l) => l == 'en'
+      ? 'Find saved numbers when you call or message by name.'
+      : 'Naam bol kar call ya message bhejne ke liye.';
+
+  static String permSmsTitle(String l) =>
+      l == 'en' ? 'SMS & Alerts' : 'SMS aur Messages';
+
+  static String permSmsDesc(String l) => l == 'en'
+      ? 'Read/send SMS and track banking expense alerts.'
+      : 'SMS bhejne aur alert messages padhne ke liye.';
 
   static String permCameraTitle(String l) =>
       l == 'en' ? 'Camera' : 'Camera (Vision)';
 
   static String permCameraDesc(String l) => l == 'en'
-      ? 'When you ask Siya what is in front of the camera.'
-      : 'Jab tum puchho ki samne kya dikh raha hai.';
+      ? 'Look when you ask what is in front of the camera.'
+      : 'Samne kya dikh raha hai ye dekhne ke liye.';
 
   static String permNotifTitle(String l) =>
       l == 'en' ? 'Notifications' : 'Notifications';
 
   static String permNotifDesc(String l) => l == 'en'
-      ? 'To keep the voice service active and send reminders.'
-      : 'Background voice service aur yaad dilane ke liye.';
+      ? 'Keep background voice active and show reminders.'
+      : 'Background voice service aur reminders ke liye.';
+
+  static String permMediaTitle(String l) =>
+      l == 'en' ? 'Photos & Media' : 'Media aur Gallery';
+
+  static String permMediaDesc(String l) => l == 'en'
+      ? 'Access photos/videos for sharing and wallpaper.'
+      : 'Gallery se photos, videos aur wallpaper ke liye.';
 
   static String permLocTitle(String l) =>
       l == 'en' ? 'Location' : 'Location';
 
   static String permLocDesc(String l) => l == 'en'
-      ? 'Optional, for weather and nearby places.'
-      : 'Optional: mausam aur aas-paas ki jagah ke liye.';
+      ? 'Weather, maps and nearby place answers.'
+      : 'Mausam aur aas-paas ki jagah batane ke liye.';
+
+  static String permBtTitle(String l) =>
+      l == 'en' ? 'Bluetooth Audio' : 'Bluetooth Headset';
+
+  static String permBtDesc(String l) => l == 'en'
+      ? 'Speak through wireless earbuds or car audio.'
+      : 'Earbuds ya Bluetooth device se baat karne ke liye.';
 
   static String permNeedMic(String l) => l == 'en'
       ? 'Microphone permission is required first.'

@@ -342,13 +342,13 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
                           color: Colors.white,
                           shadows: <Shadow>[
                             Shadow(
-                              color: Color(0xEB000000),
-                              blurRadius: 14,
-                              offset: Offset(0, 3),
+                              color: Color(0xF2000000),
+                              blurRadius: 8,
+                              offset: Offset(0, 2),
                             ),
                             Shadow(
-                              color: Color(0x9942D4FF),
-                              blurRadius: 24,
+                              color: Color(0x5542D4FF),
+                              blurRadius: 10,
                             ),
                           ],
                         ),
@@ -533,13 +533,13 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
                           color: Colors.white,
                           shadows: <Shadow>[
                             Shadow(
-                              color: Color(0xCC000000),
-                              blurRadius: 16,
-                              offset: Offset(0, 3),
+                              color: Color(0xF2000000),
+                              blurRadius: 10,
+                              offset: Offset(0, 2),
                             ),
                             Shadow(
-                              color: Color(0xAA4EA0FF),
-                              blurRadius: 36,
+                              color: Color(0x554EA0FF),
+                              blurRadius: 12,
                             ),
                           ],
                         ),
@@ -736,35 +736,125 @@ class _FilmHologramPainter extends CustomPainter {
     final cx = w * 0.5;
 
     if (!started) {
-      // Opening 3D Hologram Gyro Core ("Roshni ko chhuo")
-      final cy = h * 0.40;
+      // Pro Volumetric 3D Hologram Core ("Roshni ko chhuo")
+      final cy = h * 0.38;
       final center = Offset(cx, cy);
-      final breath = 1.0 + math.sin(idleSec * 2.1) * 0.045;
-      final baseR = minDim * 0.34 * breath;
+      final breath = 1.0 + math.sin(idleSec * 2.1) * 0.04;
+      final baseR = minDim * 0.36 * breath;
 
-      // Subtle expanding holographic sonar wave
-      final waveP = (idleSec * 0.38) % 1.0;
-      final waveR = baseR * (0.28 + Curves.easeOut.transform(waveP) * 0.95);
-      canvas.drawCircle(
-        center,
-        waveR,
+      // 1. Holographic projector base platform & upward light cone
+      final baseCy = cy + baseR * 0.96;
+      final baseOval = Rect.fromCenter(
+        center: Offset(cx, baseCy),
+        width: baseR * 1.45,
+        height: baseR * 0.24,
+      );
+      final conePath = Path()
+        ..moveTo(cx - baseR * 0.62, baseCy)
+        ..lineTo(cx - baseR * 0.34, cy)
+        ..lineTo(cx + baseR * 0.34, cy)
+        ..lineTo(cx + baseR * 0.62, baseCy)
+        ..close();
+      canvas.drawPath(
+        conePath,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.bottomCenter,
+            end: Alignment.topCenter,
+            colors: <Color>[
+              palette.accentSoft.withOpacity(0.18),
+              palette.accent.withOpacity(0.07),
+              Colors.transparent,
+            ],
+          ).createShader(Rect.fromLTRB(cx - baseR, cy, cx + baseR, baseCy)),
+      );
+      canvas.drawOval(
+        baseOval,
+        Paint()
+          ..shader = RadialGradient(
+            colors: <Color>[
+              palette.accentSoft.withOpacity(0.42),
+              palette.accent.withOpacity(0.12),
+              Colors.transparent,
+            ],
+          ).createShader(baseOval),
+      );
+      canvas.drawOval(
+        baseOval,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.4 * (1.0 - waveP)
-          ..color = palette.accentSoft.withOpacity(0.45 * (1.0 - waveP)),
+          ..strokeWidth = 1.1
+          ..color = palette.accentSoft.withOpacity(0.45),
+      );
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: Offset(cx, baseCy),
+          width: baseR * 0.85,
+          height: baseR * 0.13,
+        ),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.9
+          ..color = OnbColors.gold.withOpacity(0.38),
       );
 
-      // Calibrated 48-tick outer holographic azimuth ring
-      final tickR = baseR * 0.96;
+      // 2. Dual staggered expanding holographic pulse waves
+      for (int wv = 0; wv < 2; wv++) {
+        final waveP = ((idleSec * 0.34) + wv * 0.5) % 1.0;
+        final waveR = baseR * (0.28 + Curves.easeOut.transform(waveP) * 0.96);
+        canvas.drawCircle(
+          center,
+          waveR,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.35 * (1.0 - waveP)
+            ..color = (wv == 0 ? palette.accentSoft : OnbColors.gold)
+                .withOpacity(0.42 * (1.0 - waveP)),
+        );
+      }
+
+      // 3. 3D Hologram Wireframe Meridian Sphere Cage
+      final cageR = baseR * 0.44;
+      final cagePaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.75;
+      for (int m = 0; m < 4; m++) {
+        final phase = idleSec * 0.55 + m * (math.pi / 4);
+        final widthFactor = math.cos(phase).abs().clamp(0.12, 1.0);
+        cagePaint.color = palette.accentSoft.withOpacity(0.16 + 0.12 * widthFactor);
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: center,
+            width: cageR * 2 * widthFactor,
+            height: cageR * 2,
+          ),
+          cagePaint,
+        );
+      }
+      for (int p = -1; p <= 1; p++) {
+        final py = cy + p * cageR * 0.45;
+        final rx = cageR * math.sqrt(math.max(0.15, 1.0 - (p * 0.45) * (p * 0.45)));
+        cagePaint.color = palette.accent.withOpacity(0.20);
+        canvas.drawOval(
+          Rect.fromCenter(center: Offset(cx, py), width: rx * 2, height: rx * 0.28),
+          cagePaint,
+        );
+      }
+
+      // 4. Calibrated 60-tick dual-tier outer holographic azimuth compass ring
+      final tickR = baseR * 0.98;
       final tickPaint = Paint()..strokeCap = StrokeCap.round;
-      for (int k = 0; k < 48; k++) {
-        final a = (k / 48.0) * math.pi * 2 + idleSec * 0.14;
-        final major = k % 8 == 0;
+      for (int k = 0; k < 60; k++) {
+        final a = (k / 60.0) * math.pi * 2 + idleSec * 0.12;
+        final major = k % 15 == 0;
+        final mid = !major && k % 5 == 0;
         tickPaint
-          ..strokeWidth = major ? 1.5 : 0.9
-          ..color = (major ? OnbColors.gold : palette.accentSoft)
-              .withOpacity(major ? 0.52 : 0.22);
-        final rIn = tickR * (major ? 0.91 : 0.955);
+          ..strokeWidth = major ? 1.8 : (mid ? 1.25 : 0.75)
+          ..color = (major
+                  ? OnbColors.gold
+                  : (mid ? palette.accentSoft : palette.accent))
+              .withOpacity(major ? 0.75 : (mid ? 0.44 : 0.22));
+        final rIn = tickR * (major ? 0.88 : (mid ? 0.92 : 0.96));
         canvas.drawLine(
           Offset(cx + math.cos(a) * rIn, cy + math.sin(a) * rIn),
           Offset(cx + math.cos(a) * tickR, cy + math.sin(a) * tickR),
@@ -772,11 +862,11 @@ class _FilmHologramPainter extends CustomPainter {
         );
       }
 
-      // 3 Counter-rotating 3D tilted holographic gyro tracks + glowing arcs + orbiting satellites
+      // 5. Triple Counter-rotating 3D tilted holographic gyro collars + glowing sparks
       final rings = <(double rx, double ry, double tilt, double rot, bool gold)>[
-        (baseR * 0.56, baseR * 0.24, -0.40, idleSec * 0.85, false),
-        (baseR * 0.78, baseR * 0.34, 0.36, -idleSec * 0.60, true),
-        (baseR * 0.96, baseR * 0.42, -0.08, idleSec * 0.40, false),
+        (baseR * 0.58, baseR * 0.24, -0.44, idleSec * 0.92, false),
+        (baseR * 0.80, baseR * 0.34, 0.38, -idleSec * 0.64, true),
+        (baseR * 0.98, baseR * 0.42, -0.06, idleSec * 0.42, false),
       ];
       for (final rg in rings) {
         canvas.save();
@@ -793,65 +883,83 @@ class _FilmHologramPainter extends CustomPainter {
             ..style = PaintingStyle.stroke
             ..strokeWidth = 0.95
             ..color = (rg.$5 ? OnbColors.gold : palette.accent)
-                .withOpacity(0.20),
+                .withOpacity(0.24),
         );
         canvas.drawArc(
           oval,
           rg.$4,
-          1.35,
+          1.45,
           false,
           Paint()
             ..style = PaintingStyle.stroke
             ..strokeCap = StrokeCap.round
-            ..strokeWidth = 2.0
+            ..strokeWidth = 2.2
             ..color = (rg.$5 ? OnbColors.gold : palette.accentSoft)
-                .withOpacity(0.72),
+                .withOpacity(0.84),
+        );
+        canvas.drawArc(
+          oval,
+          rg.$4 + math.pi,
+          0.75,
+          false,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeCap = StrokeCap.round
+            ..strokeWidth = 1.4
+            ..color = OnbColors.white.withOpacity(0.55),
         );
         final satPos = Offset(
-          math.cos(rg.$4 + 1.35) * rg.$1,
-          math.sin(rg.$4 + 1.35) * rg.$2,
+          math.cos(rg.$4 + 1.45) * rg.$1,
+          math.sin(rg.$4 + 1.45) * rg.$2,
         );
         canvas.drawCircle(
           satPos,
-          3.1,
+          5.5,
+          Paint()
+            ..color = (rg.$5 ? OnbColors.gold : palette.accentSoft)
+                .withOpacity(0.32),
+        );
+        canvas.drawCircle(
+          satPos,
+          2.8,
           Paint()..color = rg.$5 ? OnbColors.gold : OnbColors.white,
         );
         canvas.restore();
       }
 
-      // Sweeping holographic radar shimmer inside core
+      // 6. Sweeping holographic radar beam
       canvas.drawCircle(
         center,
-        baseR * 0.52,
+        baseR * 0.56,
         Paint()
           ..shader = SweepGradient(
-            transform: GradientRotation(idleSec * 0.7),
+            transform: GradientRotation(idleSec * 0.8),
             colors: <Color>[
               Colors.transparent,
-              palette.accentSoft.withOpacity(0.14),
+              palette.accentSoft.withOpacity(0.18),
               Colors.transparent,
             ],
-            stops: const <double>[0.0, 0.22, 0.50],
-          ).createShader(Rect.fromCircle(center: center, radius: baseR * 0.52)),
+            stops: const <double>[0.0, 0.20, 0.45],
+          ).createShader(Rect.fromCircle(center: center, radius: baseR * 0.56)),
       );
 
-      // Luminous inner reactor orb sphere + glowing ring halo
-      final haloR = 82.0 * breath;
+      // 7. Radiant 3D Plasma Reactor Sphere + Diamond Star Flare
+      final haloR = 88.0 * breath;
       canvas.drawCircle(
         center,
         haloR,
         Paint()
           ..shader = RadialGradient(
             colors: <Color>[
-              OnbColors.white.withOpacity(0.95),
-              palette.accentSoft.withOpacity(0.72),
+              OnbColors.white.withOpacity(0.92),
+              palette.accentSoft.withOpacity(0.68),
               palette.accent.withOpacity(0.28),
               Colors.transparent,
             ],
-            stops: const <double>[0.0, 0.24, 0.55, 1.0],
+            stops: const <double>[0.0, 0.24, 0.56, 1.0],
           ).createShader(Rect.fromCircle(center: center, radius: haloR)),
       );
-      final orbR = 17.0 * breath;
+      final orbR = 19.0 * breath;
       canvas.drawCircle(
         center,
         orbR,
@@ -862,18 +970,32 @@ class _FilmHologramPainter extends CustomPainter {
               OnbColors.white,
               palette.accentSoft,
               palette.accent,
+              const Color(0xFF1A4AB8),
             ],
-            stops: const <double>[0.0, 0.52, 1.0],
+            stops: const <double>[0.0, 0.45, 0.80, 1.0],
           ).createShader(Rect.fromCircle(center: center, radius: orbR)),
       );
       canvas.drawCircle(
         center,
-        orbR + 7.5,
+        orbR + 7.0,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.25
-          ..color = OnbColors.white.withOpacity(0.55),
+          ..strokeWidth = 1.3
+          ..color = OnbColors.white.withOpacity(0.62),
       );
+      // Cross star flare
+      final flarePaint = Paint()
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = 1.4
+        ..shader = LinearGradient(
+          colors: <Color>[
+            Colors.transparent,
+            OnbColors.white.withOpacity(0.85),
+            Colors.transparent,
+          ],
+        ).createShader(Rect.fromCenter(center: center, width: 64, height: 64));
+      canvas.drawLine(Offset(cx - 30 * breath, cy), Offset(cx + 30 * breath, cy), flarePaint);
+      canvas.drawLine(Offset(cx, cy - 30 * breath), Offset(cx, cy + 30 * breath), flarePaint);
       return;
     }
 

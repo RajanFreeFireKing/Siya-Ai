@@ -233,13 +233,13 @@ class _EmphasisWord extends StatelessWidget {
       fontWeight: FontWeight.w700,
       shadows: <Shadow>[
         const Shadow(
-          color: Color(0xD9000000),
-          blurRadius: 12,
+          color: Color(0xF0000000),
+          blurRadius: 7,
           offset: Offset(0, 2),
         ),
         Shadow(
-          color: deepAccentColor.withOpacity(0.55 * glowStrength),
-          blurRadius: 18,
+          color: deepAccentColor.withOpacity(0.32 * glowStrength),
+          blurRadius: 9,
         ),
       ],
     );

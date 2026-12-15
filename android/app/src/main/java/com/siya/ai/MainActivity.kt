@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.ContactsContract
 import android.provider.Settings
 import android.view.WindowManager
@@ -55,7 +56,17 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingContact: MethodChannel.Result? = null
     private var pendingPermissions: MethodChannel.Result? = null
     private var pendingPermissionList: MethodChannel.Result? = null
+    private var lastPermRequestAtMs: Long = 0L
+    private var lastRequestedPermissions: List<String> = emptyList()
+    private var assistantRoleLaunchedAtMs: Long = 0L
     private var hindiTts: com.siya.ai.utils.FemaleHindiTts? = null
+
+    private val assistantRoleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val elapsed = SystemClock.elapsedRealtime() - assistantRoleLaunchedAtMs
+        if (!isDefaultAssistant() && result.resultCode != Activity.RESULT_OK && elapsed < 1200L) {
+            openAssistantSettingsPageFallback()
+        }
+    }
 
     private val onboardingAudio by lazy {
         OnboardingAudioController(this) { payload ->
@@ -411,9 +422,20 @@ class MainActivity : FlutterFragmentActivity() {
                 }.start()
                 "getStatus" -> result.success(readStatus())
                 "requestPermissions" -> requestAllPermissions(result)
-                "openAccessibility" -> { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); result.success(null) }
+                "openAccessibility" -> {
+                    try {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) {
+                        try { startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+                    }
+                    result.success(null)
+                }
                 "openOverlaySettings" -> {
-                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                    try {
+                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) {
+                        try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+                    }
                     result.success(null)
                 }
                 "requestBatteryExemption" -> { requestBatteryExemption(); result.success(null) }
@@ -750,6 +772,14 @@ class MainActivity : FlutterFragmentActivity() {
         "mic" -> listOf(Manifest.permission.RECORD_AUDIO)
         "notifications" -> if (Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList()
         "camera" -> listOf(Manifest.permission.CAMERA)
+        "phone" -> listOf(
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.WRITE_CONTACTS,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.ANSWER_PHONE_CALLS
+        )
         "call_phone" -> listOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE)
         "contacts" -> listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)
         "sms" -> listOf(Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
@@ -790,6 +820,8 @@ class MainActivity : FlutterFragmentActivity() {
         }
         pendingPermissionList?.success(false)
         pendingPermissionList = result
+        lastPermRequestAtMs = SystemClock.elapsedRealtime()
+        lastRequestedPermissions = missing
         ActivityCompat.requestPermissions(this, missing.toTypedArray(), 202)
     }
 
@@ -800,8 +832,22 @@ class MainActivity : FlutterFragmentActivity() {
             pendingPermissions = null
             applyCallDetect()
         } else if (requestCode == 202) {
-            pendingPermissionList?.success(true)
+            val elapsed = SystemClock.elapsedRealtime() - lastPermRequestAtMs
+            val stillDenied = lastRequestedPermissions.filter {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }
+            val blockedBySystem = stillDenied.isNotEmpty() &&
+                elapsed < 450L &&
+                stillDenied.none { ActivityCompat.shouldShowRequestPermissionRationale(this, it) }
+            if (blockedBySystem) {
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    Toast.makeText(this, "Permissions me jaake Allow karo", Toast.LENGTH_LONG).show()
+                } catch (_: Exception) {}
+            }
+            pendingPermissionList?.success(stillDenied.isEmpty())
             pendingPermissionList = null
+            lastRequestedPermissions = emptyList()
             applyCallDetect()
         }
     }
@@ -956,8 +1002,14 @@ class MainActivity : FlutterFragmentActivity() {
             "phone_perm" to hasPerm(Manifest.permission.READ_PHONE_STATE),
             "call_log_perm" to hasPerm(Manifest.permission.READ_CALL_LOG),
             "sms_perm" to hasPerm(Manifest.permission.RECEIVE_SMS),
+            "read_sms_perm" to hasPerm(Manifest.permission.READ_SMS),
             "send_sms_perm" to hasPerm(Manifest.permission.SEND_SMS),
             "answer_calls_perm" to hasPerm(Manifest.permission.ANSWER_PHONE_CALLS),
+            "storage_media_perm" to if (Build.VERSION.SDK_INT >= 33) {
+                hasPerm(Manifest.permission.READ_MEDIA_IMAGES) && hasPerm(Manifest.permission.READ_MEDIA_VIDEO)
+            } else {
+                hasPerm(Manifest.permission.READ_EXTERNAL_STORAGE)
+            },
             "bluetooth_perm" to (Build.VERSION.SDK_INT < 31 || hasPerm(Manifest.permission.BLUETOOTH_CONNECT)),
             "notif_listener" to isNotificationListenerEnabled(),
             "default_assistant" to isDefaultAssistant(),
@@ -994,35 +1046,36 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (_: Exception) {}
     }
 
-    @Suppress("DEPRECATION")
-    private fun openAssistantSettings() {
+    private fun openAssistantSettingsPageFallback() {
         val candidates = listOf(
-            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             Intent("android.settings.VOICE_INPUT_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
         for (intent in candidates) {
             try {
                 startActivity(intent)
-                Toast.makeText(this, "Default digital assistant me Siya chuno", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Default digital assistant app me Siya chuno", Toast.LENGTH_LONG).show()
                 return
             } catch (_: Exception) {}
         }
+        Toast.makeText(this, "Settings > Apps > Default apps > Digital assistant app > Siya", Toast.LENGTH_LONG).show()
+    }
+
+    private fun openAssistantSettings() {
         if (Build.VERSION.SDK_INT >= 29) {
             try {
                 val rm = getSystemService(android.app.role.RoleManager::class.java)
-                if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT)) {
-                    startActivityForResult(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT), 312)
+                if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT) &&
+                    !rm.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) {
+                    assistantRoleLaunchedAtMs = SystemClock.elapsedRealtime()
+                    assistantRoleLauncher.launch(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT))
                     return
                 }
             } catch (_: Exception) {}
         }
-        try {
-            startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            Toast.makeText(this, "Settings > Apps > Default apps > Digital assistant app > Siya", Toast.LENGTH_LONG).show()
-        } catch (_: Exception) {
-            Toast.makeText(this, "Settings > Apps > Default apps > Digital assistant app > Siya", Toast.LENGTH_LONG).show()
-        }
+        openAssistantSettingsPageFallback()
     }
 
     private fun recordAndEnrollBossSample(): Int {
