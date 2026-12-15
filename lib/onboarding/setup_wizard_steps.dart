@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -5,8 +6,11 @@ import 'package:flutter/material.dart';
 import '../bridge/siya_bridge.dart';
 import 'onboarding_theme.dart';
 
-/// Multi-step frosted Glassmorphism setup wizard (Step 1: Gemini Key,
-/// Step 2: Permissions, Step 3: Background & Device Control).
+typedef CuePlayerFn = void Function(OnbCueSpec cue, {bool clearPending});
+typedef CueAwaitFn = Future<bool> Function(OnbCueSpec cue, {bool clearPending});
+
+/// Multi-step holographic frosted Glassmorphism setup wizard
+/// (Step 1: Gemini Key, Step 2: Permissions, Step 3: Background & Device Control).
 class SetupWizardSteps extends StatelessWidget {
   const SetupWizardSteps({
     super.key,
@@ -14,6 +18,7 @@ class SetupWizardSteps extends StatelessWidget {
     required this.step,
     required this.lang,
     required this.initialApiKey,
+    required this.isAudioPlaying,
     required this.onKeySaved,
     required this.onPlayCue,
     required this.onPlayCueAndWait,
@@ -25,9 +30,10 @@ class SetupWizardSteps extends StatelessWidget {
   final int step;
   final String lang;
   final String initialApiKey;
+  final bool isAudioPlaying;
   final Future<void> Function(String key) onKeySaved;
-  final void Function(OnbCueSpec cue, {bool force}) onPlayCue;
-  final Future<bool> Function(OnbCueSpec cue, {bool force}) onPlayCueAndWait;
+  final CuePlayerFn onPlayCue;
+  final CueAwaitFn onPlayCueAndWait;
   final VoidCallback onNext;
   final VoidCallback onFinish;
 
@@ -43,6 +49,7 @@ class SetupWizardSteps extends StatelessWidget {
             bridge: bridge,
             lang: lang,
             initialApiKey: initialApiKey,
+            isAudioPlaying: isAudioPlaying,
             onKeySaved: onKeySaved,
             onPlayCue: onPlayCue,
             onPlayCueAndWait: onPlayCueAndWait,
@@ -52,6 +59,7 @@ class SetupWizardSteps extends StatelessWidget {
             key: const ValueKey<String>('wiz_perm'),
             bridge: bridge,
             lang: lang,
+            isAudioPlaying: isAudioPlaying,
             onPlayCue: onPlayCue,
             onPlayCueAndWait: onPlayCueAndWait,
             onNext: onNext,
@@ -60,6 +68,7 @@ class SetupWizardSteps extends StatelessWidget {
             key: const ValueKey<String>('wiz_access'),
             bridge: bridge,
             lang: lang,
+            isAudioPlaying: isAudioPlaying,
             onPlayCue: onPlayCue,
             onPlayCueAndWait: onPlayCueAndWait,
             onFinish: onFinish,
@@ -72,7 +81,7 @@ class SetupWizardSteps extends StatelessWidget {
 enum _KeyCheckOutcome { ok, rejected, networkError }
 
 // =============================================================================
-// STEP 1: Gemini Brain Setup (NO Skip button, NO Paste button, persistent Save)
+// STEP 1: Gemini Brain Setup (NO Skip button, NO Paste button, auto-verify/voice)
 // =============================================================================
 class _GeminiKeyStep extends StatefulWidget {
   const _GeminiKeyStep({
@@ -80,6 +89,7 @@ class _GeminiKeyStep extends StatefulWidget {
     required this.bridge,
     required this.lang,
     required this.initialApiKey,
+    required this.isAudioPlaying,
     required this.onKeySaved,
     required this.onPlayCue,
     required this.onPlayCueAndWait,
@@ -89,9 +99,10 @@ class _GeminiKeyStep extends StatefulWidget {
   final SiyaBridge bridge;
   final String lang;
   final String initialApiKey;
+  final bool isAudioPlaying;
   final Future<void> Function(String key) onKeySaved;
-  final void Function(OnbCueSpec cue, {bool force}) onPlayCue;
-  final Future<bool> Function(OnbCueSpec cue, {bool force}) onPlayCueAndWait;
+  final CuePlayerFn onPlayCue;
+  final CueAwaitFn onPlayCueAndWait;
   final VoidCallback onNext;
 
   @override
@@ -102,8 +113,12 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
   late final TextEditingController _ctrl;
   final FocusNode _focus = FocusNode();
 
+  Timer? _autoVerifyTimer;
+  String? _lastAutoAttemptKey;
+
   bool _obscure = true;
   bool _busy = false;
+  bool _waitingAudio = false;
   bool _savedConfirm = false;
   bool _allowForceSave = false;
   String? _errorMsg;
@@ -119,6 +134,7 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
 
   @override
   void dispose() {
+    _autoVerifyTimer?.cancel();
     _ctrl.dispose();
     _focus.dispose();
     super.dispose();
@@ -127,6 +143,36 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
   bool _looksLikeGeminiKey(String raw) {
     final k = raw.trim();
     return k.startsWith('AIza') && k.length >= 20;
+  }
+
+  bool _looksFullGeminiKey(String raw) {
+    final k = raw.trim();
+    return k.startsWith('AIza') && k.length >= 35;
+  }
+
+  void _onKeyChanged(String val) {
+    _autoVerifyTimer?.cancel();
+    final trimmed = val.trim();
+    if (_errorMsg != null || _savedConfirm || _allowForceSave) {
+      setState(() {
+        _errorMsg = null;
+        _savedConfirm = false;
+        _allowForceSave = false;
+      });
+    } else {
+      setState(() {});
+    }
+
+    // Automatically validate, save, and speak key_ok as soon as user enters a full key
+    if (_looksFullGeminiKey(trimmed) &&
+        trimmed != _lastAutoAttemptKey &&
+        !_busy) {
+      _autoVerifyTimer = Timer(const Duration(milliseconds: 380), () {
+        if (mounted && !_busy && _ctrl.text.trim() == trimmed) {
+          _saveAndContinue();
+        }
+      });
+    }
   }
 
   Future<_KeyCheckOutcome> _verifyWithGemini(String key) async {
@@ -139,7 +185,9 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
       final res = await req.close().timeout(const Duration(seconds: 6));
       await res.drain<void>();
       if (res.statusCode == 200) return _KeyCheckOutcome.ok;
-      if (res.statusCode == 400 || res.statusCode == 401 || res.statusCode == 403) {
+      if (res.statusCode == 400 ||
+          res.statusCode == 401 ||
+          res.statusCode == 403) {
         return _KeyCheckOutcome.rejected;
       }
       return _KeyCheckOutcome.ok;
@@ -152,16 +200,19 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
 
   Future<void> _saveAndContinue({bool forceOffline = false}) async {
     if (_busy) return;
+    _autoVerifyTimer?.cancel();
     FocusScope.of(context).unfocus();
 
     final key = _ctrl.text.trim();
+    _lastAutoAttemptKey = key;
+
     if (!_looksLikeGeminiKey(key)) {
       setState(() {
         _savedConfirm = false;
         _allowForceSave = false;
         _errorMsg = OnbStrings.keyInvalidFormat(widget.lang);
       });
-      widget.onPlayCue(OnbCues.keyBad, force: true);
+      widget.onPlayCue(OnbCues.keyBad, clearPending: true);
       return;
     }
 
@@ -183,24 +234,28 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
         _allowForceSave = true;
         _errorMsg = OnbStrings.keyRejectedError(widget.lang);
       });
-      widget.onPlayCue(OnbCues.keyBad, force: true);
+      widget.onPlayCue(OnbCues.keyBad, clearPending: true);
       return;
     }
 
     // Persist immediately into SharedPreferences (siya_prefs -> api_key) and
-    // refresh pre-mounted SettingsScreen before advancing.
+    // refresh pre-mounted SettingsScreen.
     await widget.onKeySaved(key);
     if (!mounted) return;
 
     setState(() {
       _savedConfirm = true;
+      _waitingAudio = true;
       _errorMsg = null;
     });
 
-    // Strictly await key_ok voice clip completion so audio never cuts off.
-    await widget.onPlayCueAndWait(OnbCues.keyOk, force: true);
+    // Finish active speech + full key_ok audio completely before advancing.
+    await widget.onPlayCueAndWait(OnbCues.keyOk, clearPending: true);
     if (!mounted) return;
-    setState(() => _busy = false);
+    setState(() {
+      _busy = false;
+      _waitingAudio = false;
+    });
     widget.onNext();
   }
 
@@ -208,6 +263,9 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
   Widget build(BuildContext context) {
     final l = widget.lang;
     const palette = OnbPalettes.key;
+    final ctaLabel = _waitingAudio || (_busy && widget.isAudioPlaying)
+        ? OnbStrings.audioWaitHint(l)
+        : OnbStrings.saveAndNext(l);
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
@@ -231,7 +289,7 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
                         shape: BoxShape.circle,
                         color: OnbColors.gold.withOpacity(0.14),
                         border: Border.all(
-                          color: OnbColors.gold.withOpacity(0.55),
+                          color: OnbColors.gold.withOpacity(0.60),
                         ),
                       ),
                       child: const Icon(
@@ -274,7 +332,7 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
 
                 const SizedBox(height: 16),
 
-                // Clean underlined Glass API Key input field (no Paste button!)
+                // Clean underlined Glass API Key input field (NO Paste button!)
                 Container(
                   decoration: BoxDecoration(
                     borderRadius: const BorderRadius.vertical(
@@ -287,13 +345,14 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
                         color: _focus.hasFocus
                             ? palette.accentSoft
                             : palette.accent.withOpacity(0.55),
-                        width: _focus.hasFocus ? 2.0 : 1.4,
+                        width: _focus.hasFocus ? 2.1 : 1.4,
                       ),
                     ),
                   ),
                   child: TextField(
                     controller: _ctrl,
                     focusNode: _focus,
+                    enabled: !_busy,
                     obscureText: _obscure,
                     autocorrect: false,
                     enableSuggestions: false,
@@ -302,17 +361,7 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
                       color: OnbColors.white,
                       letterSpacing: 0.4,
                     ),
-                    onChanged: (_) {
-                      if (_errorMsg != null || _savedConfirm || _allowForceSave) {
-                        setState(() {
-                          _errorMsg = null;
-                          _savedConfirm = false;
-                          _allowForceSave = false;
-                        });
-                      } else {
-                        setState(() {});
-                      }
-                    },
+                    onChanged: _onKeyChanged,
                     onSubmitted: (_) => _saveAndContinue(),
                     decoration: InputDecoration(
                       hintText: OnbStrings.keyHint(l),
@@ -403,7 +452,7 @@ class _GeminiKeyStepState extends State<_GeminiKeyStep> {
 
           // Primary CTA: Save karke aage badho (ZERO Skip buttons!)
           GlowingGlassButton(
-            label: OnbStrings.saveAndNext(l),
+            label: ctaLabel,
             palette: palette,
             busy: _busy,
             enabled: _ctrl.text.trim().isNotEmpty,
@@ -436,9 +485,9 @@ class _GoldenNumberRow extends StatelessWidget {
           margin: const EdgeInsets.only(top: 1),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: OnbColors.gold.withOpacity(0.11),
+            color: OnbColors.gold.withOpacity(0.12),
             border: Border.all(
-              color: OnbColors.gold.withOpacity(0.75),
+              color: OnbColors.gold.withOpacity(0.78),
               width: 1.25,
             ),
           ),
@@ -469,13 +518,14 @@ class _GoldenNumberRow extends StatelessWidget {
 }
 
 // =============================================================================
-// STEP 2: Essential Runtime Permissions (Chained perm_say -> perm_trust)
+// STEP 2: Essential Runtime Permissions (Serial queue + Mic guard)
 // =============================================================================
 class _PermissionsStep extends StatefulWidget {
   const _PermissionsStep({
     super.key,
     required this.bridge,
     required this.lang,
+    required this.isAudioPlaying,
     required this.onPlayCue,
     required this.onPlayCueAndWait,
     required this.onNext,
@@ -483,8 +533,9 @@ class _PermissionsStep extends StatefulWidget {
 
   final SiyaBridge bridge;
   final String lang;
-  final void Function(OnbCueSpec cue, {bool force}) onPlayCue;
-  final Future<bool> Function(OnbCueSpec cue, {bool force}) onPlayCueAndWait;
+  final bool isAudioPlaying;
+  final CuePlayerFn onPlayCue;
+  final CueAwaitFn onPlayCueAndWait;
   final VoidCallback onNext;
 
   @override
@@ -496,6 +547,9 @@ class _PermissionsStepState extends State<_PermissionsStep>
   Map<String, dynamic> _status = const <String, dynamic>{};
   bool _requesting = false;
   bool _advancing = false;
+  bool _waitingWarn = false;
+  bool _highlightMic = false;
+  String? _pendingGroup;
   String? _warnText;
 
   @override
@@ -517,7 +571,7 @@ class _PermissionsStepState extends State<_PermissionsStep>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _refresh();
+      _onReturnedFromDialog();
     }
   }
 
@@ -527,11 +581,27 @@ class _PermissionsStepState extends State<_PermissionsStep>
     super.dispose();
   }
 
+  Future<void> _onReturnedFromDialog() async {
+    final g = _pendingGroup;
+    _pendingGroup = null;
+    await _refresh();
+    if (!mounted || _advancing) return;
+    if ((g == 'mic' || g == 'all') && _status['mic_perm'] != true) {
+      setState(() {
+        _highlightMic = true;
+        _warnText = OnbStrings.permNeedMic(widget.lang);
+      });
+      widget.onPlayCue(OnbCues.permMicNo);
+    } else if (_status['mic_perm'] == true && _highlightMic) {
+      setState(() {
+        _highlightMic = false;
+        _warnText = null;
+      });
+    }
+  }
+
   Future<void> _runChainedVoice() async {
-    final completedSay = await widget.onPlayCueAndWait(
-      OnbCues.permSay,
-      force: true,
-    );
+    final completedSay = await widget.onPlayCueAndWait(OnbCues.permSay);
     if (!mounted || !completedSay || _advancing) return;
     await widget.onPlayCueAndWait(OnbCues.permTrust);
   }
@@ -546,30 +616,47 @@ class _PermissionsStepState extends State<_PermissionsStep>
     if (_requesting) return;
     setState(() {
       _requesting = true;
+      _pendingGroup = group;
       _warnText = null;
     });
     await widget.bridge.requestPermissionGroup(group);
     await _refresh();
-    if (mounted) setState(() => _requesting = false);
+    if (!mounted) return;
+    final micNow = _status['mic_perm'] == true;
+    setState(() {
+      _requesting = false;
+      if (micNow) _highlightMic = false;
+    });
   }
 
   Future<void> _handleNext() async {
-    if (_advancing) return;
+    if (_advancing || _waitingWarn) return;
+    await _refresh();
+    if (!mounted) return;
+
     final micOk = _status['mic_perm'] == true;
     if (!micOk) {
-      setState(() => _warnText = OnbStrings.permNeedMic(widget.lang));
-      widget.onPlayCue(OnbCues.permMicNo, force: true);
+      setState(() {
+        _waitingWarn = true;
+        _highlightMic = true;
+        _warnText = OnbStrings.permNeedMic(widget.lang);
+      });
+      // Finish active speech + perm_mic_no completely before popping system mic dialog.
+      await widget.onPlayCueAndWait(OnbCues.permMicNo, clearPending: true);
+      if (!mounted) return;
+      setState(() => _waitingWarn = false);
       await _requestGroup('mic');
-      if (_status['mic_perm'] != true) return;
+      return;
     }
 
     setState(() {
       _advancing = true;
+      _highlightMic = false;
       _warnText = null;
     });
 
-    // Strictly await perm_done completion before advancing to Step 3.
-    await widget.onPlayCueAndWait(OnbCues.permDone, force: true);
+    // Wait for any active speech + full perm_done completion before leaving Step 2.
+    await widget.onPlayCueAndWait(OnbCues.permDone, clearPending: true);
     if (!mounted) return;
     setState(() => _advancing = false);
     widget.onNext();
@@ -588,6 +675,10 @@ class _PermissionsStepState extends State<_PermissionsStep>
     final notifOk = _status['notifications'] == true;
     final locOk = _status['location_perm'] == true;
     final anyMissing = !micOk || !phoneOk || !cameraOk || !notifOk || !locOk;
+
+    final ctaLabel = (_advancing || _waitingWarn) && widget.isAudioPlaying
+        ? OnbStrings.audioWaitHint(l)
+        : OnbStrings.continueCta(l);
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
@@ -616,6 +707,7 @@ class _PermissionsStepState extends State<_PermissionsStep>
             title: OnbStrings.permMicTitle(l),
             desc: OnbStrings.permMicDesc(l),
             granted: micOk,
+            highlighted: _highlightMic && !micOk,
             accentColor: palette.accentSoft,
             tintColor: palette.glassTint,
             badgeText: OnbStrings.requiredTag(l),
@@ -694,15 +786,15 @@ class _PermissionsStepState extends State<_PermissionsStep>
               label: OnbStrings.grantAllPerms(l),
               icon: Icons.verified_user_rounded,
               accentColor: palette.accentSoft,
-              onTap: _requesting ? null : () => _requestGroup('all'),
+              onTap: _requesting || _advancing ? null : () => _requestGroup('all'),
             ),
             const SizedBox(height: 10),
           ],
 
           GlowingGlassButton(
-            label: OnbStrings.continueCta(l),
+            label: ctaLabel,
             palette: palette,
-            busy: _advancing,
+            busy: _advancing || _waitingWarn,
             trailingArrow: true,
             onTap: _handleNext,
           ),
@@ -713,13 +805,14 @@ class _PermissionsStepState extends State<_PermissionsStep>
 }
 
 // =============================================================================
-// STEP 3: Background & System Control Access (Chained access_say -> access_trust)
+// STEP 3: Background & System Control Access (Serial queue + Battery & Assistant fixes)
 // =============================================================================
 class _AccessStep extends StatefulWidget {
   const _AccessStep({
     super.key,
     required this.bridge,
     required this.lang,
+    required this.isAudioPlaying,
     required this.onPlayCue,
     required this.onPlayCueAndWait,
     required this.onFinish,
@@ -727,8 +820,9 @@ class _AccessStep extends StatefulWidget {
 
   final SiyaBridge bridge;
   final String lang;
-  final void Function(OnbCueSpec cue, {bool force}) onPlayCue;
-  final Future<bool> Function(OnbCueSpec cue, {bool force}) onPlayCueAndWait;
+  final bool isAudioPlaying;
+  final CuePlayerFn onPlayCue;
+  final CueAwaitFn onPlayCueAndWait;
   final VoidCallback onFinish;
 
   @override
@@ -739,6 +833,11 @@ class _AccessStepState extends State<_AccessStep> with WidgetsBindingObserver {
   Map<String, dynamic> _status = const <String, dynamic>{};
   bool _showRestrictedGuide = false;
   bool _finishing = false;
+  bool _waitingWarn = false;
+  bool _highlightBattery = false;
+  bool _promptedBatteryOnce = false;
+  String? _pendingRow;
+  String? _warnText;
 
   @override
   void initState() {
@@ -759,7 +858,7 @@ class _AccessStepState extends State<_AccessStep> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _refresh();
+      _onReturnedFromSettings();
     }
   }
 
@@ -769,11 +868,30 @@ class _AccessStepState extends State<_AccessStep> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  Future<void> _onReturnedFromSettings() async {
+    final row = _pendingRow;
+    _pendingRow = null;
+    await _refresh();
+    if (!mounted || _finishing) return;
+
+    final batteryOk = _status['battery_ok'] == true;
+    final hasBatterySettings = _status['has_battery_settings'] != false;
+    if (row == 'battery' && !batteryOk && hasBatterySettings) {
+      setState(() {
+        _highlightBattery = true;
+        _warnText = OnbStrings.batteryRequiredWarn(widget.lang);
+      });
+      widget.onPlayCue(OnbCues.accessBattery);
+    } else if (batteryOk && _highlightBattery) {
+      setState(() {
+        _highlightBattery = false;
+        _warnText = null;
+      });
+    }
+  }
+
   Future<void> _runChainedVoice() async {
-    final doneSay = await widget.onPlayCueAndWait(
-      OnbCues.accessSay,
-      force: true,
-    );
+    final doneSay = await widget.onPlayCueAndWait(OnbCues.accessSay);
     if (!mounted || !doneSay || _finishing) return;
     await widget.onPlayCueAndWait(OnbCues.accessTrust);
   }
@@ -785,12 +903,40 @@ class _AccessStepState extends State<_AccessStep> with WidgetsBindingObserver {
   }
 
   Future<void> _completeSetup() async {
-    if (_finishing) return;
-    setState(() => _finishing = true);
+    if (_finishing || _waitingWarn) return;
+    await _refresh();
+    if (!mounted) return;
+
+    final batteryOk = _status['battery_ok'] == true;
+    final hasBatterySettings = _status['has_battery_settings'] != false;
+
+    if (!batteryOk && hasBatterySettings) {
+      setState(() {
+        _waitingWarn = true;
+        _highlightBattery = true;
+        _warnText = OnbStrings.batteryRequiredWarn(widget.lang);
+      });
+      // Finish active clip + access_battery completely before launching battery screen.
+      await widget.onPlayCueAndWait(OnbCues.accessBattery, clearPending: true);
+      if (!mounted) return;
+      setState(() => _waitingWarn = false);
+      if (!_promptedBatteryOnce) {
+        _promptedBatteryOnce = true;
+        _pendingRow = 'battery';
+        await widget.bridge.requestBatteryExemption();
+      }
+      return;
+    }
+
+    setState(() {
+      _finishing = true;
+      _highlightBattery = false;
+      _warnText = null;
+    });
 
     await widget.bridge.markSetupDone();
-    // Play "Bas! Sab ho gaya." completely before transitioning to Home screen.
-    await widget.onPlayCueAndWait(OnbCues.accessDone, force: true);
+    // Finish ALL active speech + access_done ("Bas! Sab ho gaya.") 100% before Home.
+    await widget.onPlayCueAndWait(OnbCues.accessDone, clearPending: true);
     if (!mounted) return;
     widget.onFinish();
   }
@@ -805,6 +951,10 @@ class _AccessStepState extends State<_AccessStep> with WidgetsBindingObserver {
     final notifAccessOk = _status['notif_listener'] == true;
     final accessOk = _status['accessibility'] == true;
     final assistantOk = _status['default_assistant'] == true;
+
+    final ctaLabel = (_finishing || _waitingWarn) && widget.isAudioPlaying
+        ? OnbStrings.audioWaitHint(l)
+        : OnbStrings.finishSetup(l);
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
@@ -833,14 +983,16 @@ class _AccessStepState extends State<_AccessStep> with WidgetsBindingObserver {
             title: OnbStrings.accBatteryTitle(l),
             desc: OnbStrings.accBatteryDesc(l),
             granted: batteryOk,
+            highlighted: _highlightBattery && !batteryOk,
             accentColor: palette.accentSoft,
             tintColor: palette.glassTint,
             badgeText: OnbStrings.requiredTag(l),
             actionText:
                 batteryOk ? OnbStrings.allowedTag(l) : OnbStrings.tapToAllow(l),
             onTap: () async {
+              _pendingRow = 'battery';
               if (!batteryOk) {
-                widget.onPlayCue(OnbCues.accessBattery, force: true);
+                widget.onPlayCue(OnbCues.accessBattery);
               }
               await widget.bridge.requestBatteryExemption();
             },
@@ -856,7 +1008,10 @@ class _AccessStepState extends State<_AccessStep> with WidgetsBindingObserver {
             tintColor: palette.glassTint,
             actionText:
                 overlayOk ? OnbStrings.allowedTag(l) : OnbStrings.tapToAllow(l),
-            onTap: widget.bridge.openOverlaySettings,
+            onTap: () async {
+              _pendingRow = 'overlay';
+              await widget.bridge.openOverlaySettings();
+            },
           ),
           const SizedBox(height: 10),
 
@@ -870,7 +1025,10 @@ class _AccessStepState extends State<_AccessStep> with WidgetsBindingObserver {
             actionText: notifAccessOk
                 ? OnbStrings.allowedTag(l)
                 : OnbStrings.tapToAllow(l),
-            onTap: widget.bridge.openNotificationAccess,
+            onTap: () async {
+              _pendingRow = 'notif';
+              await widget.bridge.openNotificationAccess();
+            },
           ),
           const SizedBox(height: 10),
 
@@ -883,16 +1041,19 @@ class _AccessStepState extends State<_AccessStep> with WidgetsBindingObserver {
             tintColor: palette.glassTint,
             actionText:
                 accessOk ? OnbStrings.allowedTag(l) : OnbStrings.tapToAllow(l),
-            onTap: widget.bridge.openAccessibility,
+            onTap: () async {
+              _pendingRow = 'a11y';
+              await widget.bridge.openAccessibility();
+            },
           ),
           const SizedBox(height: 10),
 
-          // Restricted settings expandable glass helper (Android 13-15 sideload)
+          // Restricted settings expandable glass helper
           GestureDetector(
             onTap: () {
               setState(() => _showRestrictedGuide = !_showRestrictedGuide);
               if (_showRestrictedGuide) {
-                widget.onPlayCue(OnbCues.restrictedHelp, force: true);
+                widget.onPlayCue(OnbCues.restrictedHelp);
               }
             },
             child: FrostedGlassContainer(
@@ -962,15 +1123,27 @@ class _AccessStepState extends State<_AccessStep> with WidgetsBindingObserver {
             actionText: assistantOk
                 ? OnbStrings.allowedTag(l)
                 : OnbStrings.tapToAllow(l),
-            onTap: widget.bridge.setDefaultAssistant,
+            onTap: () async {
+              _pendingRow = 'assistant';
+              await widget.bridge.setDefaultAssistant();
+            },
           ),
+
+          if (_warnText != null) ...<Widget>[
+            const SizedBox(height: 10),
+            Text(
+              _warnText!,
+              textAlign: TextAlign.center,
+              style: OnbType.label.copyWith(color: OnbColors.coral),
+            ),
+          ],
 
           const SizedBox(height: 16),
 
           GlowingGlassButton(
-            label: OnbStrings.finishSetup(l),
+            label: ctaLabel,
             palette: palette,
-            busy: _finishing,
+            busy: _finishing || _waitingWarn,
             icon: Icons.check_circle_outline_rounded,
             onTap: _completeSetup,
           ),
@@ -990,6 +1163,7 @@ class _PermissionGlassRow extends StatelessWidget {
     required this.tintColor,
     required this.actionText,
     required this.onTap,
+    this.highlighted = false,
     this.badgeText,
     this.badgeIsOptional = false,
   });
@@ -998,6 +1172,7 @@ class _PermissionGlassRow extends StatelessWidget {
   final String title;
   final String desc;
   final bool granted;
+  final bool highlighted;
   final Color accentColor;
   final Color tintColor;
   final String actionText;
@@ -1007,7 +1182,13 @@ class _PermissionGlassRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final borderAccent = granted ? OnbColors.mint : accentColor;
+    final borderAccent = granted
+        ? OnbColors.mint
+        : (highlighted ? OnbColors.coral : accentColor);
+    final tint = granted
+        ? OnbColors.mint.withOpacity(0.10)
+        : (highlighted ? OnbColors.coral.withOpacity(0.12) : tintColor);
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -1015,13 +1196,12 @@ class _PermissionGlassRow extends StatelessWidget {
         onTap: onTap,
         child: FrostedGlassContainer(
           accentColor: borderAccent,
-          tintColor: granted
-              ? OnbColors.mint.withOpacity(0.10)
-              : tintColor,
+          tintColor: tint,
           borderRadius: 18,
           blurSigma: 14,
+          borderWidth: highlighted ? 1.6 : 1.2,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          showGlow: false,
+          showGlow: highlighted,
           child: Row(
             children: <Widget>[
               Container(
@@ -1029,11 +1209,9 @@ class _PermissionGlassRow extends StatelessWidget {
                 height: 38,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: (granted ? OnbColors.mint : accentColor)
-                      .withOpacity(0.16),
+                  color: borderAccent.withOpacity(0.16),
                   border: Border.all(
-                    color: (granted ? OnbColors.mint : accentColor)
-                        .withOpacity(0.45),
+                    color: borderAccent.withOpacity(0.50),
                   ),
                 ),
                 child: Icon(
@@ -1111,11 +1289,9 @@ class _PermissionGlassRow extends StatelessWidget {
                 ),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(999),
-                  color: (granted ? OnbColors.mint : accentColor)
-                      .withOpacity(0.14),
+                  color: borderAccent.withOpacity(0.14),
                   border: Border.all(
-                    color: (granted ? OnbColors.mint : accentColor)
-                        .withOpacity(0.50),
+                    color: borderAccent.withOpacity(0.55),
                   ),
                 ),
                 child: Text(

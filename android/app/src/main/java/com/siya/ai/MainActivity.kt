@@ -911,6 +911,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun isDefaultAssistant(): Boolean {
         return try {
+            if (com.siya.ai.assistant.SiyaVoiceInteractionService.isBoundReady) return true
             if (Build.VERSION.SDK_INT >= 29) {
                 val rm = getSystemService(android.app.role.RoleManager::class.java)
                 if (rm != null && rm.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) return true
@@ -995,21 +996,32 @@ class MainActivity : FlutterFragmentActivity() {
 
     @Suppress("DEPRECATION")
     private fun openAssistantSettings() {
+        val candidates = listOf(
+            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent("android.settings.VOICE_INPUT_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        for (intent in candidates) {
+            try {
+                startActivity(intent)
+                Toast.makeText(this, "Default digital assistant me Siya chuno", Toast.LENGTH_LONG).show()
+                return
+            } catch (_: Exception) {}
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             try {
                 val rm = getSystemService(android.app.role.RoleManager::class.java)
-                if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT) &&
-                    !rm.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) {
+                if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT)) {
                     startActivityForResult(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT), 312)
                     return
                 }
             } catch (_: Exception) {}
         }
         try {
-            startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
-            Toast.makeText(this, "Siya ko Default Assistant chuno", Toast.LENGTH_LONG).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "Settings > Apps > Default Apps > Assistant > Siya", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            Toast.makeText(this, "Settings > Apps > Default apps > Digital assistant app > Siya", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Settings > Apps > Default apps > Digital assistant app > Siya", Toast.LENGTH_LONG).show()
         }
     }
 

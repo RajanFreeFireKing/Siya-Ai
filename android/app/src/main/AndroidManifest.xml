@@ -127,6 +127,7 @@
         <activity
             android:name=".ui.main.AssistLauncherActivity"
             android:exported="true"
+            android:label="@string/app_name"
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:taskAffinity=""
@@ -137,6 +138,24 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name="com.siya.ai.assistant.SiyaVoiceInteractionService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/interaction_service" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="com.siya.ai.assistant.SiyaVoiceInteractionSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
 
         <!-- Camera se ek photo lene ke liye (transparent, turant band) -->
         <activity

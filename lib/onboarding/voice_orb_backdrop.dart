@@ -47,15 +47,15 @@ class _OrbVertex {
 
 List<_SkyStar> _buildSkyStars() {
   final rng = math.Random(202607);
-  return List<_SkyStar>.generate(96, (int i) {
+  return List<_SkyStar>.generate(104, (int i) {
     final big = i % 9 == 0;
     return _SkyStar(
       xFrac: rng.nextDouble(),
       yFrac: rng.nextDouble(),
-      radius: big ? 1.55 + rng.nextDouble() * 0.9 : 0.55 + rng.nextDouble() * 0.85,
+      radius: big ? 1.6 + rng.nextDouble() * 0.9 : 0.55 + rng.nextDouble() * 0.85,
       phase: rng.nextDouble() * math.pi * 2,
       speed: 0.7 + rng.nextDouble() * 1.4,
-      baseAlpha: big ? 0.45 + rng.nextDouble() * 0.35 : 0.16 + rng.nextDouble() * 0.34,
+      baseAlpha: big ? 0.48 + rng.nextDouble() * 0.34 : 0.16 + rng.nextDouble() * 0.34,
       accentTinted: i % 4 == 0,
     );
   }, growable: false);
@@ -92,8 +92,8 @@ List<_OrbVertex> _buildOrbVertices() {
 final List<_SkyStar> _skyStars = _buildSkyStars();
 final List<_OrbVertex> _orbVertices = _buildOrbVertices();
 
-/// Smooth, grain-free cosmic backdrop with stage-reactive palettes, starfield,
-/// nebula aurora glows, and luminous Voice Orb constellation.
+/// Smooth, grain-free holographic cosmic backdrop with stage-reactive palettes,
+/// nebula aurora glows, 3D tilted hologram rings, and Voice Orb constellation.
 class VoiceOrbBackdrop extends StatefulWidget {
   const VoiceOrbBackdrop({
     super.key,
@@ -139,7 +139,7 @@ class _VoiceOrbBackdropState extends State<VoiceOrbBackdrop>
       if (!mounted) return;
       final t = elapsed.inMicroseconds / 1000000.0;
       final targetAmp =
-          widget.speaking ? math.max(0.26, widget.amp.clamp(0.0, 1.0)) : 0.0;
+          widget.speaking ? math.max(0.28, widget.amp.clamp(0.0, 1.0)) : 0.0;
       _smoothAmp += (targetAmp - _smoothAmp) * 0.16;
       setState(() => _timeSec = t);
     })
@@ -174,7 +174,7 @@ class _VoiceOrbBackdropState extends State<VoiceOrbBackdrop>
     return IgnorePointer(
       child: RepaintBoundary(
         child: CustomPaint(
-          painter: _CosmicBackdropPainter(
+          painter: _CosmicHologramPainter(
             palette: palette,
             timeSec: _timeSec,
             smoothAmp: _smoothAmp,
@@ -189,8 +189,8 @@ class _VoiceOrbBackdropState extends State<VoiceOrbBackdrop>
   }
 }
 
-class _CosmicBackdropPainter extends CustomPainter {
-  const _CosmicBackdropPainter({
+class _CosmicHologramPainter extends CustomPainter {
+  const _CosmicHologramPainter({
     required this.palette,
     required this.timeSec,
     required this.smoothAmp,
@@ -212,74 +212,78 @@ class _CosmicBackdropPainter extends CustomPainter {
     final h = size.height;
     final rect = Offset.zero & size;
 
-    // 1. Rich multi-stop cosmic vertical background
-    final bgPaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: <Color>[
-          palette.bgTop,
-          palette.bgMid,
-          palette.bgBottom,
-        ],
-        stops: const <double>[0.0, 0.52, 1.0],
-      ).createShader(rect);
-    canvas.drawRect(rect, bgPaint);
+    // 1. Rich multi-stop cosmic backdrop
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[palette.bgTop, palette.bgMid, palette.bgBottom],
+          stops: const <double>[0.0, 0.52, 1.0],
+        ).createShader(rect),
+    );
 
     final cx = w * 0.5;
     final cy = h * centerYFactor;
     final minDim = math.min(w, h);
 
-    // 2. Smooth ambient nebula / aurora radial glows (zero static/noise)
-    final topGlowCenter = Offset(cx + math.sin(timeSec * 0.25) * w * 0.08, h * 0.16);
+    // 2. Smooth ambient nebula / aurora radial glows
+    final topGlowCenter =
+        Offset(cx + math.sin(timeSec * 0.25) * w * 0.08, h * 0.16);
     canvas.drawCircle(
       topGlowCenter,
-      minDim * 0.68,
+      minDim * 0.70,
       Paint()
         ..shader = RadialGradient(
           colors: <Color>[
-            palette.auroraSecondary.withOpacity(0.14),
-            palette.auroraPrimary.withOpacity(0.05),
+            palette.auroraSecondary.withOpacity(0.16),
+            palette.auroraPrimary.withOpacity(0.06),
             Colors.transparent,
           ],
           stops: const <double>[0.0, 0.48, 1.0],
-        ).createShader(Rect.fromCircle(center: topGlowCenter, radius: minDim * 0.68)),
+        ).createShader(
+          Rect.fromCircle(center: topGlowCenter, radius: minDim * 0.70),
+        ),
     );
 
     final orbCenter = Offset(cx, cy);
-    final auraR = minDim * (auraRadiusFactor + 0.12 + smoothAmp * 0.06);
+    final auraR = minDim * (auraRadiusFactor + 0.14 + smoothAmp * 0.07);
     canvas.drawCircle(
       orbCenter,
       auraR,
       Paint()
         ..shader = RadialGradient(
           colors: <Color>[
-            palette.auroraPrimary.withOpacity(0.24 + smoothAmp * 0.12),
-            palette.auroraSecondary.withOpacity(0.10),
+            palette.auroraPrimary.withOpacity(0.26 + smoothAmp * 0.14),
+            palette.auroraSecondary.withOpacity(0.12),
             Colors.transparent,
           ],
           stops: const <double>[0.0, 0.55, 1.0],
         ).createShader(Rect.fromCircle(center: orbCenter, radius: auraR)),
     );
 
-    final botGlowCenter = Offset(cx - math.cos(timeSec * 0.2) * w * 0.1, h * 0.90);
+    final botGlowCenter =
+        Offset(cx - math.cos(timeSec * 0.2) * w * 0.1, h * 0.90);
     canvas.drawCircle(
       botGlowCenter,
-      minDim * 0.60,
+      minDim * 0.62,
       Paint()
         ..shader = RadialGradient(
           colors: <Color>[
-            palette.auroraPrimary.withOpacity(0.12),
+            palette.auroraPrimary.withOpacity(0.13),
             Colors.transparent,
           ],
-        ).createShader(Rect.fromCircle(center: botGlowCenter, radius: minDim * 0.60)),
+        ).createShader(
+          Rect.fromCircle(center: botGlowCenter, radius: minDim * 0.62),
+        ),
     );
 
     // 3. Soft twinkling starfield
     final starPaint = Paint()..style = PaintingStyle.fill;
     for (final st in _skyStars) {
       final tw = 0.55 + 0.45 * math.sin(timeSec * st.speed + st.phase);
-      final alpha = (st.baseAlpha * tw).clamp(0.0, 0.9);
+      final alpha = (st.baseAlpha * tw).clamp(0.0, 0.92);
       starPaint.color =
           (st.accentTinted
                   ? Color.lerp(OnbColors.white, palette.accentSoft, 0.45)!
@@ -292,28 +296,71 @@ class _CosmicBackdropPainter extends CustomPainter {
       );
     }
 
-    // 4. Optional Voice Orb constellation (hidden cleanly during Intro Film when orbDim == 0)
+    // 4. Hologram Constellation Orb & 3D Gyro-Rings (when orbDim > 0)
     final effectiveOrb = orbDim.clamp(0.0, 1.0);
     if (effectiveOrb <= 0.01) return;
 
     final maxR = minDim * auraRadiusFactor;
-    final breath = 1.0 + math.sin(timeSec * 1.9) * 0.03 + smoothAmp * 0.075;
+    final breath = 1.0 + math.sin(timeSec * 1.9) * 0.03 + smoothAmp * 0.08;
 
-    // Subtle concentric orbital ellipses
-    final orbitPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.9;
-    for (int k = 0; k < 3; k++) {
-      final rr = maxR * (0.44 + k * 0.28) * breath;
-      orbitPaint.color = (k == 0 ? palette.accentSoft : palette.accent)
-          .withOpacity((0.14 - k * 0.03) * effectiveOrb);
+    // 3D Hologram Gyro Rings with subtle segmented arcs
+    final gyroConfigs = <(double rx, double ry, double tilt, double rot, bool gold)>[
+      (maxR * 0.60 * breath, maxR * 0.24 * breath, -0.32, timeSec * 0.42, false),
+      (maxR * 0.82 * breath, maxR * 0.34 * breath, 0.38, -timeSec * 0.30, true),
+      (maxR * 1.04 * breath, maxR * 0.44 * breath, -0.10, timeSec * 0.20, false),
+    ];
+
+    for (final cfg in gyroConfigs) {
+      canvas.save();
+      canvas.translate(orbCenter.dx, orbCenter.dy);
+      canvas.rotate(cfg.$3);
+      final oval = Rect.fromCenter(
+        center: Offset.zero,
+        width: cfg.$1 * 2,
+        height: cfg.$2 * 2,
+      );
       canvas.drawOval(
-        Rect.fromCenter(center: orbCenter, width: rr * 2.1, height: rr * 1.72),
-        orbitPaint,
+        oval,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.8
+          ..color = (cfg.$5 ? OnbColors.gold : palette.accent)
+              .withOpacity(0.14 * effectiveOrb),
+      );
+      canvas.drawArc(
+        oval,
+        cfg.$4,
+        1.15,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round
+          ..strokeWidth = 1.65
+          ..color = (cfg.$5 ? OnbColors.gold : palette.accentSoft)
+              .withOpacity((0.36 + smoothAmp * 0.24) * effectiveOrb),
+      );
+      canvas.restore();
+    }
+
+    // Holographic azimuth compass ticks
+    final tickR = maxR * 0.94 * breath;
+    final tickPaint = Paint()
+      ..strokeWidth = 0.95
+      ..strokeCap = StrokeCap.round;
+    for (int k = 0; k < 36; k++) {
+      final a = (k / 36.0) * math.pi * 2 + timeSec * 0.07;
+      final isMajor = k % 6 == 0;
+      tickPaint.color = (isMajor ? OnbColors.gold : palette.accentSoft)
+          .withOpacity((isMajor ? 0.32 : 0.14) * effectiveOrb);
+      final rIn = tickR * (isMajor ? 0.955 : 0.975);
+      canvas.drawLine(
+        Offset(cx + math.cos(a) * rIn, cy + math.sin(a) * rIn * 0.88),
+        Offset(cx + math.cos(a) * tickR, cy + math.sin(a) * tickR * 0.88),
+        tickPaint,
       );
     }
 
-    // Compute rotated constellation vertex points
+    // Compute constellation points
     final pts = List<Offset>.generate(_orbVertices.length, (int i) {
       final v = _orbVertices[i];
       final a = v.angle + timeSec * v.speed;
@@ -321,13 +368,13 @@ class _CosmicBackdropPainter extends CustomPainter {
       return Offset(cx + math.cos(a) * r, cy + math.sin(a) * r * 0.88);
     }, growable: false);
 
-    // Web lines connecting ring-to-ring neighbors
+    // Web filaments
     final linePaint = Paint()..strokeWidth = 0.85;
     for (int i = 0; i < _orbVertices.length; i++) {
       final v = _orbVertices[i];
       if (v.ring == 0) {
         linePaint.color = palette.accentSoft
-            .withOpacity((0.18 + smoothAmp * 0.14) * effectiveOrb);
+            .withOpacity((0.20 + smoothAmp * 0.14) * effectiveOrb);
         canvas.drawLine(orbCenter, pts[i], linePaint);
       }
       for (int j = i + 1; j < _orbVertices.length; j++) {
@@ -335,8 +382,8 @@ class _CosmicBackdropPainter extends CustomPainter {
         final threshold = maxR * 0.36;
         if (d < threshold) {
           final falloff = (1.0 - d / threshold);
-          linePaint.color = palette.accent
-              .withOpacity(0.16 * falloff * effectiveOrb);
+          linePaint.color =
+              palette.accent.withOpacity(0.16 * falloff * effectiveOrb);
           canvas.drawLine(pts[i], pts[j], linePaint);
         }
       }
@@ -350,22 +397,22 @@ class _CosmicBackdropPainter extends CustomPainter {
           ? OnbColors.gold
           : (v.isAccentSoft ? palette.accentSoft : OnbColors.white);
       final tw = 0.65 + 0.35 * math.sin(timeSec * 2.2 + v.angle);
-      nodePaint.color = baseCol.withOpacity(0.82 * tw * effectiveOrb);
+      nodePaint.color = baseCol.withOpacity(0.84 * tw * effectiveOrb);
       canvas.drawCircle(pts[i], v.size, nodePaint);
     }
 
-    // Central luminous core sphere + soft wave halo
-    final coreR = 13.0 + smoothAmp * 7.0;
-    final haloR = coreR * (3.8 + smoothAmp * 1.6);
+    // Luminous holographic core sphere
+    final coreR = 14.0 + smoothAmp * 7.5;
+    final haloR = coreR * (4.0 + smoothAmp * 1.6);
     canvas.drawCircle(
       orbCenter,
       haloR,
       Paint()
         ..shader = RadialGradient(
           colors: <Color>[
-            OnbColors.white.withOpacity(0.68 * effectiveOrb),
-            palette.accentSoft.withOpacity(0.40 * effectiveOrb),
-            palette.accent.withOpacity(0.16 * effectiveOrb),
+            OnbColors.white.withOpacity(0.72 * effectiveOrb),
+            palette.accentSoft.withOpacity(0.42 * effectiveOrb),
+            palette.accent.withOpacity(0.18 * effectiveOrb),
             Colors.transparent,
           ],
           stops: const <double>[0.0, 0.25, 0.58, 1.0],
@@ -377,9 +424,9 @@ class _CosmicBackdropPainter extends CustomPainter {
       Paint()
         ..shader = RadialGradient(
           colors: <Color>[
-            OnbColors.white.withOpacity(0.96 * effectiveOrb),
-            palette.accentSoft.withOpacity(0.88 * effectiveOrb),
-            palette.accent.withOpacity(0.25 * effectiveOrb),
+            OnbColors.white.withOpacity(0.98 * effectiveOrb),
+            palette.accentSoft.withOpacity(0.90 * effectiveOrb),
+            palette.accent.withOpacity(0.28 * effectiveOrb),
           ],
           stops: const <double>[0.0, 0.55, 1.0],
         ).createShader(Rect.fromCircle(center: orbCenter, radius: coreR)),
@@ -387,5 +434,5 @@ class _CosmicBackdropPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _CosmicBackdropPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _CosmicHologramPainter oldDelegate) => true;
 }

@@ -181,22 +181,28 @@ abstract final class OnbType {
 
   static const TextStyle filmStatement = TextStyle(
     fontFamily: displayFamily,
-    fontSize: 30,
+    fontSize: 31,
     fontWeight: FontWeight.w700,
     height: 1.24,
-    letterSpacing: 0.3,
+    letterSpacing: 0.45,
     color: OnbColors.white,
-    shadows: openTextShadows,
+    shadows: <Shadow>[
+      Shadow(color: Color(0xEB000000), blurRadius: 16, offset: Offset(0, 3)),
+      Shadow(color: Color(0x8838B6FF), blurRadius: 24, offset: Offset(0, 0)),
+    ],
   );
 
   static const TextStyle hudStatement = TextStyle(
     fontFamily: displayFamily,
-    fontSize: 25,
+    fontSize: 25.5,
     fontWeight: FontWeight.w700,
     height: 1.24,
-    letterSpacing: 0.25,
+    letterSpacing: 0.35,
     color: OnbColors.white,
-    shadows: openTextShadows,
+    shadows: <Shadow>[
+      Shadow(color: Color(0xEB000000), blurRadius: 14, offset: Offset(0, 2)),
+      Shadow(color: Color(0x664EA0FF), blurRadius: 22, offset: Offset(0, 0)),
+    ],
   );
 
   static const TextStyle cardTitle = TextStyle(
@@ -824,8 +830,8 @@ abstract final class OnbCues {
 
   static const OnbCueSpec keyHave = OnbCueSpec(
     id: 'key_have',
-    hiText: 'Badhiya. *Dimaag* pahle se juda hai.',
-    enText: 'Great. My *brain* is already connected.',
+    hiText: 'Achha, chaabi *pehle se judi hai.* Chalo aage.',
+    enText: "Oh, the key is *already connected.* Let's go on.",
     hiDurationMs: 3877,
     enDurationMs: 3279,
   );
@@ -930,7 +936,14 @@ abstract final class OnbStrings {
   static const String compactBrand = 'SIYA';
 
   static String touchPrompt(String l) =>
-      l == 'en' ? 'Touch the light...' : 'Roshni ko chhuo...';
+      l == 'en' ? 'Touch the light' : 'Roshni ko chhuo';
+
+  static String touchSubHint(String l) => l == 'en'
+      ? 'Tap the hologram to awaken Siya'
+      : 'Chhu kar Siya ko jagao';
+
+  static String audioWaitHint(String l) =>
+      l == 'en' ? 'Siya is speaking...' : 'Siya bol rahi hai...';
 
   static String filmLine1(String l) =>
       l == 'en' ? "I'm... *waking up.*" : 'Main... *jaag rahi* hoon.';
@@ -943,8 +956,8 @@ abstract final class OnbStrings {
       l == 'en' ? 'Just *one step* left...' : 'Bas *ek kadam* baaki hai...';
 
   static String filmSubtitle(String l) => l == 'en'
-      ? 'Your AI.\nYour voice.'
-      : 'Tumhari AI.\nTumhari awaaz.';
+      ? '*Your AI.*\n*Your voice.*'
+      : '*Tumhari AI.*\n*Tumhari awaaz.*';
 
   static String filmCta(String l) =>
       l == 'en' ? "Come on, let's begin" : 'Chalo, shuru karte hain';
@@ -1128,4 +1141,8 @@ abstract final class OnbStrings {
       l == 'en' ? 'Open App Info' : 'App Info Kholo';
 
   static String finishSetup(String l) => l == 'en' ? 'All done' : 'Ho gaya';
+
+  static String batteryRequiredWarn(String l) => l == 'en'
+      ? 'Please disable Battery Optimization first so Siya does not sleep.'
+      : 'Pehle Battery Optimization band karo taaki Siya background me na soye.';
 }

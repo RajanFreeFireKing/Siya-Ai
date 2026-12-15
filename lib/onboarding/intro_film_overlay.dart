@@ -70,8 +70,8 @@ const List<IconData> _kCapIcons = <IconData>[
   Icons.notifications_active_rounded,
 ];
 
-/// Fullscreen celestial Intro Film synced strictly to `MediaPlayer.currentPositionMs`
-/// and gated by `intro_film_done` before revealing the final CTA pill.
+/// Fullscreen holographic celestial Intro Film synced strictly to
+/// `MediaPlayer.currentPositionMs` and gated on `intro_film_done`.
 class IntroFilmOverlay extends StatefulWidget {
   const IntroFilmOverlay({
     super.key,
@@ -130,16 +130,13 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
 
       if (_audioStartedConfirmed) {
         if (_audioCompleted) {
-          // Gently keep advancing visual time past audio end for title hold
           final adv = _hwPosMs + (nowMs - _hwAnchorWatchMs);
           setState(() => _smoothSec = adv / 1000.0);
         } else {
-          // 60/120fps interpolation clamped closely to last MediaPlayer hardware tick
           final delta = (nowMs - _hwAnchorWatchMs).clamp(0, 90);
           setState(() => _smoothSec = (_hwPosMs + delta) / 1000.0);
         }
       } else {
-        // Pre-start buffer / fallback if MediaPlayer failed to open on an exotic ROM
         final sinceTap = nowMs - _hwAnchorWatchMs;
         if (sinceTap > 1600) {
           final fallbackPos = sinceTap - 1600;
@@ -245,16 +242,15 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
 
     final int filmMs = (_smoothSec * 1000).round();
     final bool titleVisible = _started && _smoothSec >= 23.5;
-    final bool ctaUnlocked =
-        _started && _audioCompleted && _smoothSec >= 25.0;
+    final bool ctaUnlocked = _started && _audioCompleted && _smoothSec >= 25.0;
 
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
-        // Custom celestial constellation + impact waves + bloom halo + blue orb
+        // Holographic gyro core + constellation web + impact wave + blue halo sphere
         RepaintBoundary(
           child: CustomPaint(
-            painter: _FilmConstellationPainter(
+            painter: _FilmHologramPainter(
               palette: palette,
               started: _started,
               timeSec: _smoothSec,
@@ -264,7 +260,7 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
           ),
         ),
 
-        // Full-screen tap catcher during pre-touch stage
+        // Fullscreen tap target on opening hologram screen
         if (!_started)
           Positioned.fill(
             child: GestureDetector(
@@ -274,7 +270,7 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
             ),
           ),
 
-        // 7 Capability Glass Icons orbiting constellation center (12.6s .. 23.4s)
+        // 7 Holographic Capability Glass Nodes (12.6s .. 23.4s)
         if (_started && _smoothSec >= 12.4 && _smoothSec <= 23.5)
           _CapabilityRingLayer(
             lang: widget.lang,
@@ -306,46 +302,103 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
           ),
         ),
 
-        // Pre-touch prompt floating openly below orb (no dark box)
+        // Open-space holographic typography on opening screen (ZERO dark box!)
         if (!_started)
           Positioned(
             left: 28,
             right: 28,
-            top: size.height * 0.59,
+            top: size.height * 0.60,
             child: IgnorePointer(
-              child: Center(
-                child: Opacity(
-                  opacity: (0.72 +
-                          0.28 *
-                              math.sin(
-                                  (_watch.elapsedMilliseconds / 1000.0) * 2.2))
-                      .clamp(0.0, 1.0),
-                  child: Text(
-                    OnbStrings.touchPrompt(widget.lang),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Opacity(
+                    opacity: (0.76 +
+                            0.24 *
+                                math.sin(
+                                  (_watch.elapsedMilliseconds / 1000.0) * 2.1,
+                                ))
+                        .clamp(0.0, 1.0),
+                    child: ShaderMask(
+                      blendMode: BlendMode.srcIn,
+                      shaderCallback: (Rect bounds) => const LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: <Color>[
+                          OnbColors.white,
+                          Color(0xFF9EE3FF),
+                          OnbColors.white,
+                        ],
+                        stops: <double>[0.0, 0.55, 1.0],
+                      ).createShader(bounds),
+                      child: Text(
+                        OnbStrings.touchPrompt(widget.lang),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontFamily: OnbType.displayFamily,
+                          fontSize: 32,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.0,
+                          color: Colors.white,
+                          shadows: <Shadow>[
+                            Shadow(
+                              color: Color(0xEB000000),
+                              blurRadius: 14,
+                              offset: Offset(0, 3),
+                            ),
+                            Shadow(
+                              color: Color(0x9942D4FF),
+                              blurRadius: 24,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: 126,
+                    height: 1.4,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      gradient: LinearGradient(
+                        colors: <Color>[
+                          Colors.transparent,
+                          palette.accentSoft.withOpacity(0.85),
+                          OnbColors.gold.withOpacity(0.65),
+                          palette.accentSoft.withOpacity(0.85),
+                          Colors.transparent,
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    OnbStrings.touchSubHint(widget.lang),
                     textAlign: TextAlign.center,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: OnbType.displayFamily,
-                      fontSize: 27,
+                      fontSize: 14.5,
                       fontWeight: FontWeight.w600,
-                      letterSpacing: 0.4,
-                      color: Color(0xFFD6EAFF),
+                      letterSpacing: 1.1,
+                      color: OnbColors.soft.withOpacity(0.82),
                       shadows: OnbType.openTextShadows,
                     ),
                   ),
-                ),
+                ],
               ),
             ),
           ),
 
-        // Active Voice Captions floating openly near bottom (NO bulky dark boxes!)
+        // Spoken captions floating cleanly without boxes
         if (_started && !titleVisible)
           _buildTimedFilmCaption(filmMs, size, botPad, palette),
 
-        // Final Title Reveal ("S I Y A" + "Tumhari AI. Tumhari awaaz." + glowing CTA pill)
+        // Title reveal ("S I Y A" + word-by-word Line 4 + glowing CTA pill)
         if (titleVisible)
-          _buildTitleRevealOverlay(size, botPad, palette, ctaUnlocked),
+          _buildTitleRevealOverlay(filmMs, size, botPad, palette, ctaUnlocked),
 
-        // Bottom 4-Dot Stepper (active dot 0 in gold, matching Maya layout)
+        // Bottom 4-dot thin stepper (active dot 0 in gold)
         Positioned(
           left: 0,
           right: 0,
@@ -404,7 +457,6 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
     }
 
     final localPos = (filmMs - startMs).clamp(0, durMs + 600);
-    // Notice: during capability icons (line 3) float near lower third cleanly below icons
     final bottomOffset = keyId.startsWith('line3')
         ? botPad + 64
         : math.max(botPad + 76, size.height * 0.14);
@@ -431,6 +483,7 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
   }
 
   Widget _buildTitleRevealOverlay(
+    int filmMs,
     Size size,
     double botPad,
     OnbStagePalette palette,
@@ -438,14 +491,12 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
   ) {
     final tTitle = ((_smoothSec - 23.6) / 0.9).clamp(0.0, 1.0);
     final eTitle = Curves.easeOutCubic.transform(tTitle);
-
-    final tSub = ((_smoothSec - 24.5) / 0.85).clamp(0.0, 1.0);
-    final eSub = Curves.easeOutCubic.transform(tSub);
+    final line4Visible = _smoothSec >= 24.75;
+    final line4PosMs = (filmMs - 24800).clamp(0, 2200);
 
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
-        // Open glowing wide-tracked "S I Y A" + "Tumhari AI. Tumhari awaaz." (ZERO dark box!)
         Positioned(
           left: 28,
           right: 28,
@@ -475,7 +526,7 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontFamily: OnbType.displayFamily,
-                          fontSize: 48,
+                          fontSize: 49,
                           fontWeight: FontWeight.w600,
                           letterSpacing: 13,
                           height: 1.08,
@@ -497,31 +548,25 @@ class _IntroFilmOverlayState extends State<IntroFilmOverlay>
                   ),
                 ),
                 const SizedBox(height: 16),
-                Opacity(
-                  opacity: eSub,
-                  child: Transform.translate(
-                    offset: Offset(0, (1.0 - eSub) * 12),
-                    child: Text(
-                      OnbStrings.filmSubtitle(widget.lang),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontFamily: OnbType.displayFamily,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w500,
-                        height: 1.38,
-                        letterSpacing: 0.4,
-                        color: Color(0xE8EAF2FF),
-                        shadows: OnbType.openTextShadows,
-                      ),
+                if (line4Visible)
+                  HudAnimatedText(
+                    key: ValueKey<String>('line4_${widget.lang}'),
+                    text: OnbStrings.filmSubtitle(widget.lang),
+                    positionMs: line4PosMs,
+                    durationMs: 1400,
+                    style: OnbType.hudStatement.copyWith(
+                      fontSize: 23.5,
+                      height: 1.35,
+                      fontWeight: FontWeight.w600,
                     ),
+                    accentColor: palette.accentSoft,
+                    deepAccentColor: palette.accent,
                   ),
-                ),
               ],
             ),
           ),
         ),
 
-        // Bottom CTA pill strictly unlocked AFTER intro_film_done arrives
         Positioned(
           left: 34,
           right: 34,
@@ -574,7 +619,6 @@ class _CapabilityRingLayer extends StatelessWidget {
     final cy = screenSize.height * 0.41;
     final ringR = math.min(screenSize.width * 0.36, 152.0);
 
-    // 19.6s .. 23.4s swirl collapse into center before bloom
     final collapseT = ((smoothSec - 19.6) / 3.6).clamp(0.0, 1.0);
     final collapseEase = collapseT * collapseT;
 
@@ -616,26 +660,26 @@ class _CapabilityRingLayer extends StatelessWidget {
                       child: BackdropFilter(
                         filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
                         child: Container(
-                          width: 44,
-                          height: 44,
+                          width: 46,
+                          height: 46,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             gradient: LinearGradient(
                               begin: Alignment.topLeft,
                               end: Alignment.bottomRight,
                               colors: <Color>[
-                                Colors.white.withOpacity(0.14),
-                                nodeColor.withOpacity(0.16),
+                                Colors.white.withOpacity(0.16),
+                                nodeColor.withOpacity(0.18),
                               ],
                             ),
                             border: Border.all(
-                              color: nodeColor.withOpacity(0.65),
-                              width: 1.15,
+                              color: nodeColor.withOpacity(0.75),
+                              width: 1.25,
                             ),
                             boxShadow: <BoxShadow>[
                               BoxShadow(
-                                color: nodeColor.withOpacity(0.32),
-                                blurRadius: 14,
+                                color: nodeColor.withOpacity(0.36),
+                                blurRadius: 16,
                               ),
                             ],
                           ),
@@ -654,7 +698,7 @@ class _CapabilityRingLayer extends StatelessWidget {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 11.2,
+                        fontSize: 11.4,
                         fontWeight: FontWeight.w600,
                         color: OnbColors.white,
                         shadows: OnbType.openTextShadows,
@@ -671,8 +715,8 @@ class _CapabilityRingLayer extends StatelessWidget {
   }
 }
 
-class _FilmConstellationPainter extends CustomPainter {
-  const _FilmConstellationPainter({
+class _FilmHologramPainter extends CustomPainter {
+  const _FilmHologramPainter({
     required this.palette,
     required this.started,
     required this.timeSec,
@@ -692,24 +736,107 @@ class _FilmConstellationPainter extends CustomPainter {
     final cx = w * 0.5;
 
     if (!started) {
-      // Pre-touch calm starlight orb + faint orbital rings (matches Maya screenshot 6)
-      final cy = h * 0.42;
+      // Opening 3D Hologram Gyro Core ("Roshni ko chhuo")
+      final cy = h * 0.40;
       final center = Offset(cx, cy);
-      final breath = 1.0 + math.sin(idleSec * 2.1) * 0.05;
+      final breath = 1.0 + math.sin(idleSec * 2.1) * 0.045;
+      final baseR = minDim * 0.34 * breath;
 
-      final ringPaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.85;
-      for (int k = 0; k < 2; k++) {
-        final rr = minDim * (0.16 + k * 0.14) * breath;
-        ringPaint.color = palette.accentSoft.withOpacity(0.12 - k * 0.04);
-        canvas.drawOval(
-          Rect.fromCenter(center: center, width: rr * 2.1, height: rr * 1.35),
-          ringPaint,
+      // Subtle expanding holographic sonar wave
+      final waveP = (idleSec * 0.38) % 1.0;
+      final waveR = baseR * (0.28 + Curves.easeOut.transform(waveP) * 0.95);
+      canvas.drawCircle(
+        center,
+        waveR,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4 * (1.0 - waveP)
+          ..color = palette.accentSoft.withOpacity(0.45 * (1.0 - waveP)),
+      );
+
+      // Calibrated 48-tick outer holographic azimuth ring
+      final tickR = baseR * 0.96;
+      final tickPaint = Paint()..strokeCap = StrokeCap.round;
+      for (int k = 0; k < 48; k++) {
+        final a = (k / 48.0) * math.pi * 2 + idleSec * 0.14;
+        final major = k % 8 == 0;
+        tickPaint
+          ..strokeWidth = major ? 1.5 : 0.9
+          ..color = (major ? OnbColors.gold : palette.accentSoft)
+              .withOpacity(major ? 0.52 : 0.22);
+        final rIn = tickR * (major ? 0.91 : 0.955);
+        canvas.drawLine(
+          Offset(cx + math.cos(a) * rIn, cy + math.sin(a) * rIn),
+          Offset(cx + math.cos(a) * tickR, cy + math.sin(a) * tickR),
+          tickPaint,
         );
       }
 
-      final haloR = 64.0 * breath;
+      // 3 Counter-rotating 3D tilted holographic gyro tracks + glowing arcs + orbiting satellites
+      final rings = <(double rx, double ry, double tilt, double rot, bool gold)>[
+        (baseR * 0.56, baseR * 0.24, -0.40, idleSec * 0.85, false),
+        (baseR * 0.78, baseR * 0.34, 0.36, -idleSec * 0.60, true),
+        (baseR * 0.96, baseR * 0.42, -0.08, idleSec * 0.40, false),
+      ];
+      for (final rg in rings) {
+        canvas.save();
+        canvas.translate(cx, cy);
+        canvas.rotate(rg.$3);
+        final oval = Rect.fromCenter(
+          center: Offset.zero,
+          width: rg.$1 * 2,
+          height: rg.$2 * 2,
+        );
+        canvas.drawOval(
+          oval,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 0.95
+            ..color = (rg.$5 ? OnbColors.gold : palette.accent)
+                .withOpacity(0.20),
+        );
+        canvas.drawArc(
+          oval,
+          rg.$4,
+          1.35,
+          false,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeCap = StrokeCap.round
+            ..strokeWidth = 2.0
+            ..color = (rg.$5 ? OnbColors.gold : palette.accentSoft)
+                .withOpacity(0.72),
+        );
+        final satPos = Offset(
+          math.cos(rg.$4 + 1.35) * rg.$1,
+          math.sin(rg.$4 + 1.35) * rg.$2,
+        );
+        canvas.drawCircle(
+          satPos,
+          3.1,
+          Paint()..color = rg.$5 ? OnbColors.gold : OnbColors.white,
+        );
+        canvas.restore();
+      }
+
+      // Sweeping holographic radar shimmer inside core
+      canvas.drawCircle(
+        center,
+        baseR * 0.52,
+        Paint()
+          ..shader = SweepGradient(
+            transform: GradientRotation(idleSec * 0.7),
+            colors: <Color>[
+              Colors.transparent,
+              palette.accentSoft.withOpacity(0.14),
+              Colors.transparent,
+            ],
+            stops: const <double>[0.0, 0.22, 0.50],
+          ).createShader(Rect.fromCircle(center: center, radius: baseR * 0.52)),
+      );
+
+      // Luminous inner reactor orb sphere + glowing ring halo
+      final haloR = 82.0 * breath;
       canvas.drawCircle(
         center,
         haloR,
@@ -717,17 +844,35 @@ class _FilmConstellationPainter extends CustomPainter {
           ..shader = RadialGradient(
             colors: <Color>[
               OnbColors.white.withOpacity(0.95),
-              palette.accentSoft.withOpacity(0.68),
-              palette.accent.withOpacity(0.24),
+              palette.accentSoft.withOpacity(0.72),
+              palette.accent.withOpacity(0.28),
               Colors.transparent,
             ],
-            stops: const <double>[0.0, 0.22, 0.52, 1.0],
+            stops: const <double>[0.0, 0.24, 0.55, 1.0],
           ).createShader(Rect.fromCircle(center: center, radius: haloR)),
+      );
+      final orbR = 17.0 * breath;
+      canvas.drawCircle(
+        center,
+        orbR,
+        Paint()
+          ..shader = RadialGradient(
+            center: const Alignment(-0.24, -0.24),
+            colors: <Color>[
+              OnbColors.white,
+              palette.accentSoft,
+              palette.accent,
+            ],
+            stops: const <double>[0.0, 0.52, 1.0],
+          ).createShader(Rect.fromCircle(center: center, radius: orbR)),
       );
       canvas.drawCircle(
         center,
-        10.5 * breath,
-        Paint()..color = OnbColors.white.withOpacity(0.98),
+        orbR + 7.5,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.25
+          ..color = OnbColors.white.withOpacity(0.55),
       );
       return;
     }
@@ -736,7 +881,6 @@ class _FilmConstellationPainter extends CustomPainter {
     final t = timeSec;
     final titleMode = t >= 23.5;
 
-    // 12.0s impact shake
     Offset shake = Offset.zero;
     if (t >= 12.0 && t < 12.85) {
       final st = t - 12.0;
@@ -748,13 +892,33 @@ class _FilmConstellationPainter extends CustomPainter {
     final center = Offset(cx + shake.dx, cy);
     final maxR = minDim * (titleMode ? 0.33 : 0.40);
 
-    // Subtle collapse before 23.5s bloom
     final collapseT = ((t - 20.5) / 2.9).clamp(0.0, 1.0);
     final radialScale = titleMode
         ? Curves.easeOutCubic.transform(((t - 23.5) / 0.75).clamp(0.0, 1.0)) *
                 0.82 +
             0.18
         : (1.0 - collapseT * collapseT * 0.65);
+
+    // Subtle hologram outer gyro tracks behind constellation
+    for (int g = 0; g < 2; g++) {
+      canvas.save();
+      canvas.translate(center.dx, center.dy);
+      canvas.rotate(g == 0 ? -0.28 : 0.32);
+      final gr = maxR * (0.72 + g * 0.24) * radialScale;
+      final oval = Rect.fromCenter(center: Offset.zero, width: gr * 2, height: gr * 0.82);
+      canvas.drawArc(
+        oval,
+        t * (g == 0 ? 0.55 : -0.42),
+        1.25,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round
+          ..strokeWidth = 1.25
+          ..color = (g == 1 ? OnbColors.gold : palette.accentSoft).withOpacity(0.28),
+      );
+      canvas.restore();
+    }
 
     // Constellation filament & particle rings waking per G9.a
     final linePaint = Paint()..strokeWidth = 0.85;
@@ -777,12 +941,10 @@ class _FilmConstellationPainter extends CustomPainter {
           : (((t * 1000.0) - wakeMs + 600.0) / 900.0).clamp(0.18, 0.95);
       if (ringAlpha <= 0.02) continue;
 
-      // Connect inner rings toward center core
       if (p.ring == 0) {
         linePaint.color = palette.accentSoft.withOpacity(0.24 * ringAlpha);
         canvas.drawLine(center, pts[i], linePaint);
       }
-      // Sparse constellation chords
       final nextSameRing = (i + 1) % _filmParticles.length;
       if (_filmParticles[nextSameRing].ring == p.ring) {
         linePaint.color = palette.accent.withOpacity(0.16 * ringAlpha);
@@ -802,7 +964,7 @@ class _FilmConstellationPainter extends CustomPainter {
       canvas.drawCircle(pts[i], p.size, nodePaint);
     }
 
-    // Expanding shockwave ring at 12.0s impact drop
+    // 12.0s impact shockwave ring
     if (t >= 12.0 && t <= 13.6) {
       final wp = ((t - 12.0) / 1.5).clamp(0.0, 1.0);
       final wr = maxR * (0.12 + Curves.easeOut.transform(wp) * 1.15);
@@ -816,7 +978,7 @@ class _FilmConstellationPainter extends CustomPainter {
       );
     }
 
-    // Supernova flash wave at 23.5s
+    // 23.5s Supernova bloom wave
     if (t >= 23.5 && t <= 25.0) {
       final fp = ((t - 23.5) / 1.4).clamp(0.0, 1.0);
       final fr = minDim * Curves.easeOut.transform(fp) * 0.72;
@@ -836,9 +998,8 @@ class _FilmConstellationPainter extends CustomPainter {
       );
     }
 
-    // Glowing blue sphere core + crisp concentric ring halo in final Title scene
-    final double coreRadius = titleMode ? 32.0 : (13.0 + (t < 1.5 ? t * 2.0 : 0.0));
-    final double outerGlowR = titleMode ? 96.0 : 62.0;
+    final double coreRadius = titleMode ? 33.0 : (14.0 + (t < 1.5 ? t * 2.0 : 0.0));
+    final double outerGlowR = titleMode ? 98.0 : 66.0;
 
     canvas.drawCircle(
       center,
@@ -847,8 +1008,8 @@ class _FilmConstellationPainter extends CustomPainter {
         ..shader = RadialGradient(
           colors: <Color>[
             OnbColors.white.withOpacity(titleMode ? 0.85 : 0.92),
-            palette.accentSoft.withOpacity(0.55),
-            palette.accent.withOpacity(0.22),
+            palette.accentSoft.withOpacity(0.58),
+            palette.accent.withOpacity(0.24),
             Colors.transparent,
           ],
           stops: const <double>[0.0, 0.28, 0.58, 1.0],
@@ -856,7 +1017,6 @@ class _FilmConstellationPainter extends CustomPainter {
     );
 
     if (titleMode) {
-      // Crisp luminous blue sphere + glowing concentric ring halo (matching Maya screenshot 9/10)
       canvas.drawCircle(
         center,
         coreRadius,
@@ -878,7 +1038,7 @@ class _FilmConstellationPainter extends CustomPainter {
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.6
-          ..color = palette.accentSoft.withOpacity(0.55),
+          ..color = palette.accentSoft.withOpacity(0.60),
       );
       canvas.drawCircle(
         center,
@@ -886,7 +1046,7 @@ class _FilmConstellationPainter extends CustomPainter {
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 0.95
-          ..color = OnbColors.gold.withOpacity(0.24),
+          ..color = OnbColors.gold.withOpacity(0.28),
       );
     } else {
       canvas.drawCircle(
@@ -898,5 +1058,5 @@ class _FilmConstellationPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _FilmConstellationPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _FilmHologramPainter oldDelegate) => true;
 }

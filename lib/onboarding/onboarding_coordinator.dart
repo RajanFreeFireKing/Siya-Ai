@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -11,11 +10,21 @@ import 'onboarding_theme.dart';
 import 'setup_wizard_steps.dart';
 import 'voice_orb_backdrop.dart';
 
+class _QueuedCue {
+  _QueuedCue(this.spec, this.completer);
+
+  final OnbCueSpec spec;
+  final Completer<bool> completer;
+}
+
 /// Top-level onboarding orchestrator managing:
-///   0) Celestial Intro Film (`intro_film_*.m4a` synced via `MediaPlayer.currentPositionMs`)
-///   1) Step 1 - Gemini API Key (persistent Save, NO Skip, NO Paste)
+///   0) Holographic Intro Film (`intro_film_*.m4a` synced via `MediaPlayer.currentPositionMs`)
+///   1) Step 1 - Gemini API Key (auto-detect/save, NO Skip, NO Paste)
 ///   2) Step 2 - Permissions (`perm_say` -> `perm_trust` -> `perm_done`)
 ///   3) Step 3 - Background & Device Access (`access_say` -> `access_trust` -> `access_done`)
+///
+/// Uses a strict serial FIFO audio queue so active voice clips NEVER cut off mid-sentence
+/// and screen transitions strictly await full audio completion.
 class OnboardingCoordinator extends StatefulWidget {
   const OnboardingCoordinator({
     super.key,
@@ -50,10 +59,15 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
   bool _exitingWizard = false;
   bool _alreadyStoppedForExit = false;
 
-  // Audio-to-text lockstep state for Wizard HUD cues
+  // Serial FIFO queue + hardware MediaPlayer lockstep sync state
   final Stopwatch _watch = Stopwatch();
   late final Ticker _hudTicker;
   StreamSubscription<Map<String, dynamic>>? _audioSub;
+
+  final List<_QueuedCue> _cueQueue = <_QueuedCue>[];
+  Completer<bool>? _activeCompleter;
+  Timer? _activeSafetyTimer;
+  Timer? _introSettleTimer;
 
   OnbCueSpec _activeCue = OnbCues.keySay;
   String? _waitingCueId;
@@ -63,8 +77,6 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
   int _cueDurMs = OnbCues.keySay.hiDurationMs;
   int _cueAnchorWatchMs = 0;
   int _cueIssueWatchMs = 0;
-  Completer<bool>? _cueCompleter;
-  Timer? _introSettleTimer;
 
   @override
   void initState() {
@@ -83,12 +95,14 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
       final now = _watch.elapsedMilliseconds;
       if (_cueStarted) {
         final delta = (now - _cueAnchorWatchMs).clamp(0, 85);
-        setState(() {
-          _cuePosMs = (_cuePosMs + delta > _cueDurMs ? _cueDurMs : _cuePosMs + delta);
-          if (delta > 0) _cueAnchorWatchMs = now;
-        });
+        if (delta > 0) {
+          setState(() {
+            _cuePosMs =
+                _cuePosMs + delta > _cueDurMs ? _cueDurMs : _cuePosMs + delta;
+            _cueAnchorWatchMs = now;
+          });
+        }
       } else {
-        // Fallback if cue_start never arrived within 1200ms (e.g., muted broken ROM)
         final waitMs = now - _cueIssueWatchMs;
         if (waitMs > 1200) {
           final fp = (waitMs - 1200).clamp(0, _cueDurMs);
@@ -100,7 +114,7 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
 
     if (!_inFilm) {
       Future<void>.microtask(() {
-        if (mounted) _playCue(OnbCues.keySay, force: true);
+        if (mounted) _playCue(OnbCues.keySay);
       });
     }
   }
@@ -134,29 +148,81 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
         });
         break;
       case 'cue_done':
-        final completed = ev['completed'] == true;
-        setState(() {
-          _cueSpeaking = false;
-          if (completed) _cuePosMs = _cueDurMs;
-        });
-        final c = _cueCompleter;
-        if (c != null && !c.isCompleted) {
-          _cueCompleter = null;
-          c.complete(completed);
-        }
+        _completeActiveCue(ev['completed'] == true);
         break;
       case 'cue_error':
-        setState(() {
-          _cueSpeaking = false;
-          _cuePosMs = _cueDurMs;
-        });
-        final c = _cueCompleter;
-        if (c != null && !c.isCompleted) {
-          _cueCompleter = null;
-          c.complete(false);
-        }
+        _completeActiveCue(false);
         break;
     }
+  }
+
+  void _completeActiveCue(bool completed) {
+    _activeSafetyTimer?.cancel();
+    _activeSafetyTimer = null;
+
+    if (mounted) {
+      setState(() {
+        _cueSpeaking = false;
+        _waitingCueId = null;
+        if (completed) _cuePosMs = _cueDurMs;
+      });
+    } else {
+      _cueSpeaking = false;
+      _waitingCueId = null;
+    }
+
+    final c = _activeCompleter;
+    _activeCompleter = null;
+    if (c != null && !c.isCompleted) {
+      c.complete(completed);
+    }
+
+    _pumpQueue();
+  }
+
+  void _pumpQueue() {
+    if (!mounted || _exitingWizard) {
+      _flushPendingQueue();
+      return;
+    }
+    if (_cueSpeaking || _activeCompleter != null || _cueQueue.isEmpty) {
+      return;
+    }
+
+    final next = _cueQueue.removeAt(0);
+    _startCueNow(next.spec, next.completer);
+  }
+
+  void _flushPendingQueue() {
+    for (final q in _cueQueue) {
+      if (!q.completer.isCompleted) q.completer.complete(false);
+    }
+    _cueQueue.clear();
+  }
+
+  void _startCueNow(OnbCueSpec cue, Completer<bool> completer) {
+    _activeSafetyTimer?.cancel();
+    _activeCompleter = completer;
+
+    final dur = cue.durationFor(_lang);
+    setState(() {
+      _activeCue = cue;
+      _waitingCueId = cue.id;
+      _cueStarted = false;
+      _cueSpeaking = true;
+      _cuePosMs = 0;
+      _cueDurMs = dur;
+      _cueAnchorWatchMs = _watch.elapsedMilliseconds;
+      _cueIssueWatchMs = _watch.elapsedMilliseconds;
+    });
+
+    widget.bridge.playOnboardingCue(cue.id, _lang);
+
+    _activeSafetyTimer = Timer(Duration(milliseconds: dur + 4200), () {
+      if (identical(_activeCompleter, completer) && !completer.isCompleted) {
+        _completeActiveCue(false);
+      }
+    });
   }
 
   OnbStage get _stage {
@@ -174,8 +240,18 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
     setState(() => _lang = norm);
     widget.bridge.setOnboardingLang(norm);
     widget.bridge.saveSettings(<String, dynamic>{'lang': norm});
-    if (!_inFilm && _wizardStep == 0) {
-      _playCue(_activeCue, force: true);
+    if (!_inFilm) {
+      // Explicit language switch resets queue cleanly and replays active voice in new lang
+      _flushPendingQueue();
+      _activeSafetyTimer?.cancel();
+      final c = _activeCompleter;
+      _activeCompleter = null;
+      _cueSpeaking = false;
+      _waitingCueId = null;
+      if (c != null && !c.isCompleted) c.complete(false);
+      if (_wizardStep == 0) {
+        _playCue(_activeCue);
+      }
     }
   }
 
@@ -186,59 +262,39 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
     widget.bridge.setOnboardingCueMuted(next);
   }
 
-  void _playCue(OnbCueSpec cue, {bool force = false}) {
-    unawaited(playCueAndWait(cue, force: force));
+  void _playCue(OnbCueSpec cue, {bool clearPending = false}) {
+    unawaited(playCueAndWait(cue, clearPending: clearPending));
   }
 
-  /// Plays [cue] natively and awaits MediaPlayer's `OnCompletionListener`.
-  Future<bool> playCueAndWait(OnbCueSpec cue, {bool force = false}) async {
-    if (!mounted || _exitingWizard) return false;
-    if (!force && _waitingCueId == cue.id && _cueSpeaking) {
-      return await (_cueCompleter?.future ?? Future<bool>.value(false));
+  /// Queues [cue] strictly in serial FIFO order behind any active clip so no audio
+  /// cuts off mid-sentence, and resolves only when `MediaPlayer.OnCompletionListener` completes.
+  Future<bool> playCueAndWait(
+    OnbCueSpec cue, {
+    bool clearPending = false,
+  }) {
+    if (!mounted || _exitingWizard) return Future<bool>.value(false);
+
+    // Avoid duplicate consecutive queuing of the exact same cue
+    if (_cueSpeaking && _waitingCueId == cue.id && _activeCompleter != null) {
+      return _activeCompleter!.future;
+    }
+    for (final item in _cueQueue) {
+      if (item.spec.id == cue.id) {
+        return item.completer.future;
+      }
     }
 
-    final prev = _cueCompleter;
-    if (prev != null && !prev.isCompleted) {
-      _cueCompleter = null;
-      prev.complete(false);
+    if (clearPending) {
+      _flushPendingQueue();
     }
 
     final completer = Completer<bool>();
-    _cueCompleter = completer;
-
-    final dur = cue.durationFor(_lang);
-    setState(() {
-      _activeCue = cue;
-      _waitingCueId = cue.id;
-      _cueStarted = false;
-      _cueSpeaking = true;
-      _cuePosMs = 0;
-      _cueDurMs = dur;
-      _cueAnchorWatchMs = _watch.elapsedMilliseconds;
-      _cueIssueWatchMs = _watch.elapsedMilliseconds;
-    });
-
-    await widget.bridge.playOnboardingCue(cue.id, _lang);
-
-    try {
-      return await completer.future.timeout(
-        Duration(milliseconds: dur + 4000),
-        onTimeout: () {
-          if (identical(_cueCompleter, completer)) {
-            _cueCompleter = null;
-          }
-          if (mounted) {
-            setState(() {
-              _cueSpeaking = false;
-              _cuePosMs = _cueDurMs;
-            });
-          }
-          return false;
-        },
-      );
-    } catch (_) {
-      return false;
+    if (!_cueSpeaking && _activeCompleter == null) {
+      _startCueNow(cue, completer);
+    } else {
+      _cueQueue.add(_QueuedCue(cue, completer));
     }
+    return completer.future;
   }
 
   void _onFilmBeginSetup() {
@@ -258,11 +314,10 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
       _cueDurMs = OnbCues.keySay.durationFor(_lang);
     });
 
-    // Brief 650ms window so intro_yes chime lands cleanly before key_say begins.
     _introSettleTimer?.cancel();
     _introSettleTimer = Timer(const Duration(milliseconds: 650), () {
       if (mounted && !_inFilm && _wizardStep == 0 && !_exitingWizard) {
-        _playCue(OnbCues.keySay, force: true);
+        _playCue(OnbCues.keySay);
       }
     });
   }
@@ -287,17 +342,15 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
     if (_exitingWizard || !mounted) return;
     setState(() => _exitingWizard = true);
 
-    final prev = _cueCompleter;
-    if (prev != null && !prev.isCompleted) {
-      _cueCompleter = null;
-      prev.complete(false);
-    }
+    _activeSafetyTimer?.cancel();
+    _flushPendingQueue();
+    final c = _activeCompleter;
+    _activeCompleter = null;
+    if (c != null && !c.isCompleted) c.complete(false);
 
     _alreadyStoppedForExit = true;
     await widget.bridge.stopAllOnboardingAudio();
 
-    // Let Step 3 BackdropFilter cards fade out cleanly before revealing Home,
-    // eliminating Android blur-layer ghosting onto HomeGreetingOverlay.
     await Future<void>.delayed(const Duration(milliseconds: 240));
     if (!mounted) return;
     widget.onCompleted(true);
@@ -306,13 +359,13 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
   @override
   void dispose() {
     _introSettleTimer?.cancel();
+    _activeSafetyTimer?.cancel();
     _audioSub?.cancel();
     _hudTicker.dispose();
     _watch.stop();
-    final prev = _cueCompleter;
-    if (prev != null && !prev.isCompleted) {
-      prev.complete(false);
-    }
+    _flushPendingQueue();
+    final c = _activeCompleter;
+    if (c != null && !c.isCompleted) c.complete(false);
     if (!_alreadyStoppedForExit) {
       widget.bridge.stopAllOnboardingAudio();
     }
@@ -333,16 +386,16 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
-            // 1. Clean Grain-Free Stage-Colored Cosmic Backdrop
+            // 1. High-Craft Grain-Free Holographic Cosmic Backdrop
             VoiceOrbBackdrop(
               stage: _stage,
               speaking: _cueSpeaking,
-              amp: _cueSpeaking ? 0.55 : 0.0,
-              orbDim: _inFilm ? 0.0 : 0.54,
+              amp: _cueSpeaking ? 0.58 : 0.0,
+              orbDim: _inFilm ? 0.0 : 0.56,
               centerYFactor: 0.44,
             ),
 
-            // 2. Active Stage Content
+            // 2. Active Stage
             if (_inFilm)
               IntroFilmOverlay(
                 bridge: widget.bridge,
@@ -367,7 +420,7 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      // Clean Minimal Top Bar (Zero Skip buttons!)
+                      // Clean Top Bar (Zero Skip buttons!)
                       Row(
                         children: <Widget>[
                           Icon(
@@ -404,7 +457,7 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
 
                       const SizedBox(height: 16),
 
-                      // Open-Space Voice Caption HUD (NO dark heavy box!)
+                      // Open-Space Voice Caption HUD (ZERO box around text!)
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 6),
                         child: ConstrainedBox(
@@ -427,13 +480,14 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
 
                       const SizedBox(height: 14),
 
-                      // Glassmorphism Step Body
+                      // Interactive Wizard Steps
                       Expanded(
                         child: SetupWizardSteps(
                           bridge: widget.bridge,
                           step: _wizardStep,
                           lang: _lang,
                           initialApiKey: _savedApiKey,
+                          isAudioPlaying: _cueSpeaking || _cueQueue.isNotEmpty,
                           onKeySaved: _saveKey,
                           onPlayCue: _playCue,
                           onPlayCueAndWait: playCueAndWait,
@@ -444,7 +498,7 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
 
                       const SizedBox(height: 8),
 
-                      // Thin 4-dot stepper at bottom (Maya original style)
+                      // Bottom 4-dot thin stepper
                       Center(
                         child: OrbStepperBar(
                           currentIndex: _wizardStep + 1,
@@ -462,7 +516,7 @@ class _OnboardingCoordinatorState extends State<OnboardingCoordinator>
   }
 }
 
-/// Velvet Rose-Gold Greeting Overlay played after onboarding finishes on HomeScreen.
+/// Velvet Rose-Gold Open-Space Greeting Overlay on HomeScreen (no text box).
 class HomeGreetingOverlay extends StatefulWidget {
   const HomeGreetingOverlay({
     super.key,
@@ -530,7 +584,7 @@ class _HomeGreetingOverlayState extends State<HomeGreetingOverlay>
       final delta = (now - _anchorMs).clamp(0, 85);
       if (delta > 0 && _posMs < _durMs) {
         setState(() {
-          _posMs = (_posMs + delta > _durMs ? _durMs : _posMs + delta);
+          _posMs = _posMs + delta > _durMs ? _durMs : _posMs + delta;
           _anchorMs = now;
         });
       }
@@ -538,12 +592,12 @@ class _HomeGreetingOverlayState extends State<HomeGreetingOverlay>
       ..start();
 
     widget.bridge.playOnboardingCue(cue.id, widget.lang);
-    _autoHoldTimer = Timer(Duration(milliseconds: _durMs + 3200), _dismiss);
+    _autoHoldTimer = Timer(Duration(milliseconds: _durMs + 3400), _dismiss);
   }
 
   void _scheduleDismiss() {
     _autoHoldTimer?.cancel();
-    _autoHoldTimer = Timer(const Duration(milliseconds: 1300), _dismiss);
+    _autoHoldTimer = Timer(const Duration(milliseconds: 1400), _dismiss);
   }
 
   void _dismiss() {
@@ -579,89 +633,90 @@ class _HomeGreetingOverlayState extends State<HomeGreetingOverlay>
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: _dismiss,
-          child: SafeArea(
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(24),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(18, 14, 14, 16),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(24),
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: <Color>[
-                            palette.bgBottom.withOpacity(0.86),
-                            palette.bgTop.withOpacity(0.90),
-                          ],
-                        ),
-                        border: Border.all(
-                          color: palette.accentSoft.withOpacity(0.55),
-                          width: 1.2,
-                        ),
-                        boxShadow: <BoxShadow>[
-                          BoxShadow(
-                            color: palette.auroraPrimary.withOpacity(0.28),
-                            blurRadius: 28,
-                            spreadRadius: 1,
-                          ),
-                        ],
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: Container(
+              width: double.infinity,
+              padding: EdgeInsets.fromLTRB(
+                22,
+                MediaQuery.of(context).padding.top + 14,
+                22,
+                34,
+              ),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[
+                    palette.bgTop.withOpacity(0.92),
+                    palette.bgBottom.withOpacity(0.68),
+                    Colors.transparent,
+                  ],
+                  stops: const <double>[0.0, 0.58, 1.0],
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 16,
+                        color: palette.accentSoft,
                       ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Row(
-                            children: <Widget>[
-                              Icon(
-                                Icons.auto_awesome_rounded,
-                                size: 16,
-                                color: palette.accentSoft,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                OnbStrings.compactBrand,
-                                style: TextStyle(
-                                  fontFamily: OnbType.displayFamily,
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 3.5,
-                                  color: palette.accentSoft,
-                                ),
-                              ),
-                              const Spacer(),
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
-                                icon: const Icon(
-                                  Icons.close_rounded,
-                                  size: 18,
-                                  color: OnbColors.soft,
-                                ),
-                                onPressed: _dismiss,
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          HudAnimatedText(
-                            key: ValueKey<String>('home_hello_${widget.lang}'),
-                            text: cue.textFor(widget.lang),
-                            positionMs: _posMs,
-                            durationMs: _durMs,
-                            style: OnbType.hudStatement.copyWith(fontSize: 21),
-                            accentColor: palette.accentSoft,
-                            deepAccentColor: palette.accent,
-                          ),
+                      const SizedBox(width: 8),
+                      Text(
+                        OnbStrings.compactBrand,
+                        style: TextStyle(
+                          fontFamily: OnbType.displayFamily,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 4.0,
+                          color: palette.accentSoft,
+                          shadows: OnbType.openTextShadows,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          size: 19,
+                          color: OnbColors.soft,
+                        ),
+                        onPressed: _dismiss,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  HudAnimatedText(
+                    key: ValueKey<String>('home_hello_${widget.lang}'),
+                    text: cue.textFor(widget.lang),
+                    positionMs: _posMs,
+                    durationMs: _durMs,
+                    style: OnbType.hudStatement.copyWith(fontSize: 23),
+                    accentColor: palette.accentSoft,
+                    deepAccentColor: palette.accent,
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    width: 110,
+                    height: 1.4,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      gradient: LinearGradient(
+                        colors: <Color>[
+                          Colors.transparent,
+                          palette.accentSoft.withOpacity(0.85),
+                          Colors.transparent,
                         ],
                       ),
                     ),
                   ),
-                ),
+                ],
               ),
             ),
           ),
